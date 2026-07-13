@@ -1,0 +1,27 @@
+# --- Orchestration -----------------------------------------------------
+livekit-agents[silero,google]~=1.6
+livekit-plugins-noise-cancellation~=0.2
+
+# --- Local STT (faster-whisper / CTranslate2) --------------------------
+faster-whisper~=1.1
+numpy~=1.26
+
+# --- Local TTS (Kokoro-82M) ---------------------------------------------
+kokoro>=0.9.4
+soundfile~=0.12          # kokoro's optional dependency chain pulls this in
+misaki[en]>=0.9.4         # Kokoro's G2P (grapheme-to-phoneme) frontend
+
+# --- Backend: SQLite (stdlib) + geofencing + free geocoding -------------
+shapely~=2.0
+requests~=2.32
+
+# --- Gemini via Google GenAI SDK (used internally by livekit-plugins-google) --
+google-genai~=1.5
+
+# --- Utilities -----------------------------------------------------------
+python-dotenv~=1.0
+
+# --- GPU runtime (install matching CUDA build for your hardware) --------
+# torch is pulled in transitively by faster-whisper/CTranslate2 tooling and
+# by kokoro. Install the CUDA-matched wheel explicitly, e.g. for CUDA 12.1:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
