@@ -1,0 +1,23 @@
+# --- Python Virtual Environments ---
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# --- Databases & Local State Runtime Files ---
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+restaurant.db
+test_restaurant.db
+*.wav
+call_transcripts/
+*.log
+
+# --- Environment Variables & Private Keys ---
+.env
+.env.local
+
+# --- Nested Copy Folder Safeguard ---
+"voz ai/"
