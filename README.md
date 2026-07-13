@@ -1,12 +1,12 @@
 # Restaurant Phone-Ordering Voice Agent — Implementation Blueprint
 
-A full-duplex, barge-in-capable phone ordering agent built entirely on local/free
-infrastructure except the LLM call itself (Google AI Studio free tier).
+A full-duplex, barge-in-capable phone ordering agent built entirely on local
+infrastructure except the LLM call itself (OpenAI).
 
 ```
 Silero VAD (local) -> faster-whisper STT (local, GPU) -> LiveKit AgentSession
-    -> Gemini 3 Flash function calling (free tier) -> SQLite + Shapely tools
-    -> Kokoro-82M streaming TTS (local, GPU) -> back out over WebRTC/SIP
+    -> OpenAI (gpt-4o-mini) function calling -> SQLite + Shapely tools
+    -> Kokoro-82M streaming TTS (local, CPU) -> back out over WebRTC/SIP/browser
 ```
 
 ---
@@ -162,16 +162,47 @@ using the `console` mode described below before taking live calls.
 
 ## 4. Setup
 
-```bash
-python3 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-# Install the CUDA-matched torch wheel for your GPU (see requirements.txt comment)
+> **Note (2026 update):** the LLM is now **OpenAI** (`livekit-plugins-openai`,
+> default model `gpt-4o-mini`) rather than Gemini — set `OPENAI_API_KEY` in
+> `.env`. On Windows, **Whisper runs on the GPU (CUDA)** while **Kokoro TTS
+> runs on CPU**: both bundle their own cuDNN and only one can own the GPU per
+> process, so keeping the 82M Kokoro model on CPU (it's faster-than-realtime
+> there) avoids a `cudnnGetLibConfig` DLL crash. Tunable via `WHISPER_DEVICE`
+> and `KOKORO_DEVICE`.
 
-cp .env.example .env   # then fill in LIVEKIT_*, GOOGLE_API_KEY
+```bash
+# Windows: use Python 3.11 (the ctranslate2/kokoro/misaki stack lags on 3.13)
+py -3.11 -m venv venv
+venv\Scripts\activate                      # PowerShell/cmd
+# (Git Bash: source venv/Scripts/activate)
+
+# GPU torch FIRST (match your CUDA; cu124 works with a 12.6 driver):
+pip install torch --index-url https://download.pytorch.org/whl/cu124
+pip install -r requirements.txt
+
+cp .env.example .env   # then fill in OPENAI_API_KEY (+ LIVEKIT_* for phone/web)
 
 # Local, no-SIP-needed smoke test (uses your machine's mic/speakers):
 python main.py console
 ```
+
+> On Windows, run with UTF-8 so the console TUI's emoji don't crash cp1252:
+> `set PYTHONUTF8=1` (cmd) / `$env:PYTHONUTF8=1` (PowerShell) before `python main.py console`.
+
+### Talk to Ava in your browser (web client)
+
+`web_server.py` + `web/index.html` give you a browser voice client (mic in,
+Ava's voice out, live transcript, live menu) — no phone number needed. It needs
+real `LIVEKIT_*` creds in `.env`. Run the two processes in separate terminals:
+
+```bash
+python main.py dev        # terminal 1: the agent worker (registers with LiveKit)
+python web_server.py       # terminal 2: token + dispatch server on :8000
+```
+
+Then open **http://localhost:8000**, click the mic, and allow microphone access.
+The server mints a LiveKit token and dispatches `agent_name` into a fresh room,
+so Ava is already on the line when the browser connects.
 
 For real inbound phone calls, follow LiveKit's SIP quickstart to create an
 inbound trunk + dispatch rule pointing at `agent_name="restaurant-ordering-agent"`

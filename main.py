@@ -7,9 +7,8 @@ Wires together:
   - Silero VAD           (local, speech/silence boundary detection)
   - faster-whisper STT    (local, wrapped in StreamAdapter for utterance chunking)
   - Kokoro-82M TTS        (local, background-thread streaming synthesis)
-  - Gemini 3 Flash        (Google GenAI SDK via livekit-plugins-google,
-                            native OpenAPI-style function/tool calling,
-                            Google AI Studio free tier)
+  - OpenAI LLM            (livekit-plugins-openai, native OpenAI-style
+                            function/tool calling; default model gpt-4o-mini)
   - The local SQLite + Shapely backend (backend_services.py / agent_tools.py)
 
 Run modes (from the LiveKit Agents CLI):
@@ -38,7 +37,7 @@ from livekit.agents import (
     cli,
     stt as lk_stt,
 )
-from livekit.plugins import google, noise_cancellation, silero
+from livekit.plugins import noise_cancellation, openai, silero
 
 import agent_tools
 import backend_services as db
@@ -52,10 +51,12 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("restaurant-agent")
 
 RESTAURANT_NAME = os.environ.get("RESTAURANT_NAME", "Pat's Pizzeria")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview")
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
 WHISPER_MODEL_SIZE = os.environ.get("WHISPER_MODEL_SIZE", "large-v3")
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "cuda")
 WHISPER_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "float16")
+# Kokoro stays on CPU by default (see tts_kokoro.py for the cuDNN rationale).
+KOKORO_DEVICE = os.environ.get("KOKORO_DEVICE", "cpu")
 
 
 BASE_INSTRUCTIONS = f"""
@@ -191,18 +192,14 @@ async def entrypoint(ctx: JobContext) -> None:
         min_silence_duration=0.4,
         activation_threshold=0.5,
     )
-    # whisper_stt = FasterWhisperSTT(
-    #     model_size=WHISPER_MODEL_SIZE,
-    #     device=WHISPER_DEVICE,
-    #     compute_type=WHISPER_COMPUTE_TYPE,
-    # )
-    # HARDCODED TINY MODEL FOR INSTANT CONSOLE BOOT
+    # GPU-resident Whisper, driven entirely by the WHISPER_* env vars so the
+    # model/device/precision can be tuned for the host without a code change.
     whisper_stt = FasterWhisperSTT(
-        model_size="tiny.en",
+        model_size=WHISPER_MODEL_SIZE,
         device=WHISPER_DEVICE,
-        compute_type="int8" # Runs lightning fast on any laptop GPU
+        compute_type=WHISPER_COMPUTE_TYPE,
     )
-    kokoro_tts = KokoroTTS(voice="af_heart")
+    kokoro_tts = KokoroTTS(voice="af_heart", device=KOKORO_DEVICE)
     
     logger.info("All engine components resident in memory! Launching session framework. 🚀")
     # ----------------------------------------------------------------------
@@ -210,9 +207,9 @@ async def entrypoint(ctx: JobContext) -> None:
     session: AgentSession[db.CallState] = AgentSession[db.CallState](
         vad=vad,
         stt=lk_stt.StreamAdapter(stt=whisper_stt, vad=vad),
-        llm=google.LLM(
-            model=GEMINI_MODEL,
-            api_key=os.environ["GOOGLE_API_KEY"],
+        llm=openai.LLM(
+            model=OPENAI_MODEL,
+            api_key=os.environ["OPENAI_API_KEY"],
             temperature=0.4,
         ),
         tts=kokoro_tts,

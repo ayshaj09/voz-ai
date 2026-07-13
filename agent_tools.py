@@ -1,7 +1,7 @@
 """
 agent_tools.py
 
-Gemini-facing tool declarations for the restaurant ordering agent.
+OpenAI-facing tool declarations for the restaurant ordering agent.
 
 *** A note on API version ***
 LiveKit Agents >=1.0 replaced the older `llm.FunctionContext` /

@@ -1,5 +1,5 @@
 # --- Orchestration -----------------------------------------------------
-livekit-agents[silero,google]~=1.6
+livekit-agents[silero,openai]~=1.6
 livekit-plugins-noise-cancellation~=0.2
 
 # --- Local STT (faster-whisper / CTranslate2) --------------------------
@@ -15,11 +15,15 @@ misaki[en]>=0.9.4         # Kokoro's G2P (grapheme-to-phoneme) frontend
 shapely~=2.0
 requests~=2.32
 
-# --- Gemini via Google GenAI SDK (used internally by livekit-plugins-google) --
-google-genai~=1.5
+# --- OpenAI SDK (used internally by livekit-plugins-openai) --------------
+openai>=2
 
 # --- Utilities -----------------------------------------------------------
 python-dotenv~=1.0
+
+# --- Browser voice client (web_server.py + web/index.html) --------------
+fastapi>=0.110
+uvicorn[standard]>=0.29
 
 # --- GPU runtime (install matching CUDA build for your hardware) --------
 # torch is pulled in transitively by faster-whisper/CTranslate2 tooling and

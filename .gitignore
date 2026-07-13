@@ -21,3 +21,5 @@ call_transcripts/
 
 # --- Nested Copy Folder Safeguard ---
 "voz ai/"
+
+.env

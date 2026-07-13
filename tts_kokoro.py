@@ -45,6 +45,7 @@ class KokoroTTS(tts.TTS):
         voice: str = "af_heart",
         lang_code: str = "a",  # "a" = American English
         speed: float = 1.0,
+        device: str = "cpu",
     ) -> None:
         super().__init__(
             capabilities=tts.TTSCapabilities(streaming=False),
@@ -52,9 +53,19 @@ class KokoroTTS(tts.TTS):
             num_channels=1,
         )
         self._opts = _KokoroOptions(voice=voice, lang_code=lang_code, speed=speed)
-        logger.info("Loading Kokoro-82M pipeline (lang_code=%s) ...", lang_code)
+        logger.info(
+            "Loading Kokoro-82M pipeline (lang_code=%s, device=%s) ...",
+            lang_code, device,
+        )
         # Loaded once per worker process (via prewarm_fnc in main.py).
-        self._pipeline = KPipeline(lang_code=lang_code)
+        #
+        # Kokoro runs on CPU by default: it's an 82M-param model that
+        # synthesizes faster than real-time on CPU, and keeping it off the GPU
+        # sidesteps a Windows cuDNN DLL clash with faster-whisper/CTranslate2
+        # (both bundle their own cuDNN; only one can win per process, and the
+        # loser crashes with "Could not load symbol cudnnGetLibConfig").
+        # Whisper — the latency-critical model — keeps the GPU to itself.
+        self._pipeline = KPipeline(lang_code=lang_code, device=device)
         logger.info("Kokoro-82M pipeline loaded and resident in memory.")
 
     @property
@@ -97,6 +108,11 @@ class KokoroChunkedStream(tts.ChunkedStream):
                     speed=opts.speed,
                 )
                 for _graphemes, _phonemes, audio in generator:
+                    # Kokoro yields a torch.Tensor (float32, [-1, 1]); pull it
+                    # back to CPU/numpy before the int16 PCM conversion. Guard
+                    # with hasattr so a plain ndarray still works.
+                    if hasattr(audio, "detach"):
+                        audio = audio.detach().cpu().numpy()
                     pcm_i16 = (np.clip(audio, -1.0, 1.0) * 32767.0).astype(np.int16)
                     chunk_queue.put(pcm_i16.tobytes())
             except Exception:

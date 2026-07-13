@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Ava — Restaurant Voice Agent</title>
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #171b22; --panel2: #1e232c; --line: #2a2f3a;
+    --text: #e6e9ef; --dim: #98a0ae; --accent: #ff6a3d; --accent2: #ffb03d;
+    --you: #3d7dff; --ava: #ff6a3d; --ok: #35c46b; --bad: #ef4d4d;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: radial-gradient(1200px 600px at 80% -10%, #1c2230 0%, var(--bg) 55%);
+    color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; min-height: 100%;
+  }
+  header {
+    display: flex; align-items: center; gap: 14px; padding: 16px 24px;
+    border-bottom: 1px solid var(--line); background: rgba(20,24,31,.7); backdrop-filter: blur(8px);
+    position: sticky; top: 0; z-index: 5;
+  }
+  .logo {
+    width: 40px; height: 40px; border-radius: 11px; flex: none;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    display: grid; place-items: center; font-size: 20px; box-shadow: 0 4px 18px rgba(255,106,61,.35);
+  }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  header .sub { color: var(--dim); font-size: 12.5px; margin-top: 1px; }
+  .status {
+    margin-left: auto; display: flex; align-items: center; gap: 8px;
+    font-size: 13px; color: var(--dim); padding: 6px 12px; border: 1px solid var(--line);
+    border-radius: 999px; background: var(--panel);
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); transition: .3s; }
+  .dot.connecting { background: var(--accent2); animation: pulse 1s infinite; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 0 rgba(53,196,107,.6); animation: ring 1.6s infinite; }
+  .dot.error { background: var(--bad); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @keyframes ring { 0% { box-shadow: 0 0 0 0 rgba(53,196,107,.5);} 70%{box-shadow:0 0 0 8px rgba(53,196,107,0);} }
+
+  main { flex: 1; display: grid; grid-template-columns: 1fr 340px; gap: 20px; padding: 20px 24px; max-width: 1180px; width: 100%; margin: 0 auto; }
+  @media (max-width: 880px) { main { grid-template-columns: 1fr; } .menu-panel { order: -1; } }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .call { display: flex; flex-direction: column; min-height: 460px; }
+  .call-top { display: flex; align-items: center; gap: 18px; padding: 22px; border-bottom: 1px solid var(--line); }
+
+  .mic-btn {
+    --size: 84px; width: var(--size); height: var(--size); border-radius: 50%; border: none; cursor: pointer;
+    background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; font-size: 30px;
+    display: grid; place-items: center; flex: none; box-shadow: 0 8px 30px rgba(255,106,61,.4); transition: .2s;
+    position: relative;
+  }
+  .mic-btn:hover { transform: translateY(-2px); }
+  .mic-btn:disabled { opacity: .5; cursor: default; transform: none; }
+  .mic-btn.live { background: linear-gradient(135deg, #ef4d4d, #ff7a7a); box-shadow: 0 8px 30px rgba(239,77,77,.4); }
+  .mic-btn.live::after {
+    content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 2px solid rgba(239,77,77,.5);
+    animation: ring 1.6s infinite;
+  }
+  .call-cta h2 { margin: 0 0 3px; font-size: 18px; }
+  .call-cta p { margin: 0; color: var(--dim); font-size: 13.5px; }
+
+  .transcript { flex: 1; padding: 18px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .empty { margin: auto; text-align: center; color: var(--dim); }
+  .empty .big { font-size: 40px; margin-bottom: 8px; }
+  .msg { max-width: 82%; padding: 10px 14px; border-radius: 14px; font-size: 14.5px; animation: fade .25s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(6px);} }
+  .msg .who { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin-bottom: 3px; font-weight: 600; }
+  .msg.you { align-self: flex-end; background: var(--you); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.ava { align-self: flex-start; background: var(--panel2); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .msg.interim { opacity: .6; }
+
+  .menu-panel { display: flex; flex-direction: column; }
+  .menu-head { padding: 16px 18px; border-bottom: 1px solid var(--line); font-weight: 620; display: flex; align-items: center; gap: 8px; }
+  .menu-body { padding: 8px 6px; overflow-y: auto; max-height: 620px; }
+  .cat { padding: 10px 12px 4px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent2); font-weight: 700; }
+  .item { display: flex; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 9px; }
+  .item:hover { background: var(--panel2); }
+  .item .n { font-weight: 550; }
+  .item .d { color: var(--dim); font-size: 12px; margin-top: 1px; }
+  .item .p { color: var(--ok); font-weight: 650; white-space: nowrap; }
+
+  .pipeline { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 24px; border-top: 1px solid var(--line);
+    color: var(--dim); font-size: 12px; align-items: center; justify-content: center; background: rgba(20,24,31,.5); }
+  .stage { display: flex; align-items: center; gap: 7px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); }
+  .stage b { color: var(--text); font-weight: 600; }
+  .stage .g { color: var(--ok); } .stage .c { color: var(--you); } .stage .o { color: var(--accent); }
+  .arrow { opacity: .4; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bad); color: #fff;
+    padding: 10px 18px; border-radius: 10px; font-size: 13.5px; box-shadow: 0 8px 30px rgba(0,0,0,.4); display: none; max-width: 90%; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="logo">🍕</div>
+    <div>
+      <h1 id="restname">Pat's Pizzeria</h1>
+      <div class="sub">AI phone-ordering assistant · <span id="model">OpenAI + Whisper (GPU) + Kokoro</span></div>
+    </div>
+    <div class="status"><span class="dot" id="dot"></span><span id="statusText">Idle</span></div>
+  </header>
+
+  <main>
+    <section class="card call">
+      <div class="call-top">
+        <button class="mic-btn" id="micBtn" title="Start call">🎙️</button>
+        <div class="call-cta">
+          <h2 id="ctaTitle">Talk to Ava</h2>
+          <p id="ctaText">Click the mic and allow your microphone to place a live order.</p>
+        </div>
+      </div>
+      <div class="transcript" id="transcript">
+        <div class="empty" id="empty">
+          <div class="big">💬</div>
+          <div>Your live conversation with Ava will appear here.</div>
+        </div>
+      </div>
+      <div class="pipeline">
+        <span class="stage">🎙️ <b>Mic</b></span><span class="arrow">→</span>
+        <span class="stage"><span class="c">Whisper</span> <b>STT · GPU</b></span><span class="arrow">→</span>
+        <span class="stage"><span class="o">OpenAI</span> <b>LLM + tools</b></span><span class="arrow">→</span>
+        <span class="stage"><span class="g">Kokoro</span> <b>TTS · CPU</b></span><span class="arrow">→</span>
+        <span class="stage">🔊 <b>You</b></span>
+      </div>
+    </section>
+
+    <aside class="card menu-panel">
+      <div class="menu-head">📋 Live Menu</div>
+      <div class="menu-body" id="menu"><div class="cat">Loading…</div></div>
+    </aside>
+  </main>
+
+  <audio id="avaAudio" autoplay></audio>
+  <div class="toast" id="toast"></div>
+
+<script>
+const LK = window.LivekitClient;
+const $ = (id) => document.getElementById(id);
+let room = null, localIdentity = null, connecting = false;
+const bubbles = new Map();
+
+// Where the API lives. When the page is served BY web_server.py this is the
+// same origin (relative paths just work). But if it was opened as a file:// or
+// from a different dev port, fall back to the default web_server address.
+const SERVER = "http://localhost:8000";
+const sameOrigin = location.protocol.startsWith("http");
+async function apiFetch(path, opts) {
+  if (sameOrigin) {
+    try {
+      const r = await fetch(path, opts);
+      if (r.ok || r.status >= 400) return r;   // reached the server (even a 4xx/5xx)
+    } catch (_) { /* wrong origin/port — fall through to explicit server */ }
+  }
+  return fetch(SERVER + path, opts);
+}
+
+function setStatus(state, text) {
+  $("dot").className = "dot" + (state ? " " + state : "");
+  $("statusText").textContent = text;
+}
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  setTimeout(() => (t.style.display = "none"), 6000);
+}
+
+// ---- Menu -----------------------------------------------------------------
+async function loadMenu() {
+  try {
+    const res = await apiFetch("/api/menu");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const { categories } = await res.json();
+    const el = $("menu"); el.innerHTML = "";
+    for (const [cat, items] of Object.entries(categories)) {
+      const h = document.createElement("div"); h.className = "cat"; h.textContent = cat; el.appendChild(h);
+      for (const it of items) {
+        const row = document.createElement("div"); row.className = "item";
+        const left = document.createElement("div");
+        left.innerHTML = `<div class="n">${esc(it.name)}</div>` + (it.description ? `<div class="d">${esc(it.description)}</div>` : "");
+        const p = document.createElement("div"); p.className = "p"; p.textContent = "$" + Number(it.price).toFixed(2);
+        row.append(left, p); el.appendChild(row);
+      }
+    }
+  } catch (e) {
+    console.error("menu fetch failed:", e);
+    $("menu").innerHTML = `<div class="cat">Menu unavailable</div>`
+      + `<div class="item"><div class="d">Open <b>${SERVER}</b> (not the file) and make sure <code>python web_server.py</code> is running.</div></div>`;
+  }
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c])); }
+
+// ---- Transcript -----------------------------------------------------------
+function upsertBubble(id, role, text, final) {
+  if (!text) return;
+  $("empty")?.remove();
+  let b = bubbles.get(id);
+  if (!b) {
+    const el = document.createElement("div");
+    el.className = "msg " + (role === "you" ? "you" : "ava") + (final ? "" : " interim");
+    el.innerHTML = `<div class="who">${role === "you" ? "You" : "Ava"}</div><div class="t"></div>`;
+    $("transcript").appendChild(el);
+    b = { el, t: el.querySelector(".t") }; bubbles.set(id, b);
+  }
+  b.t.textContent = text;
+  if (final) b.el.classList.remove("interim");
+  $("transcript").scrollTop = $("transcript").scrollHeight;
+}
+
+// ---- Connect / call -------------------------------------------------------
+async function startCall() {
+  if (connecting || room) return;
+  connecting = true; $("micBtn").disabled = true;
+  setStatus("connecting", "Connecting…");
+  try {
+    const res = await apiFetch("/api/connect", { method: "POST" });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    const { url, token, identity } = await res.json();
+    localIdentity = identity;
+
+    room = new LK.Room({ adaptiveStream: true, dynacast: true });
+
+    room.on(LK.RoomEvent.TrackSubscribed, (track) => {
+      if (track.kind === LK.Track.Kind.Audio) {
+        track.attach($("avaAudio"));
+        setStatus("live", "Ava is on the line");
+        $("ctaTitle").textContent = "You're connected";
+        $("ctaText").textContent = "Just start talking — order a pizza, ask about the menu, give your address.";
+      }
+    });
+    room.on(LK.RoomEvent.Disconnected, () => endCall(true));
+
+    // Live transcriptions (current text-stream API).
+    try {
+      room.registerTextStreamHandler("lk.transcription", async (reader, info) => {
+        const id = reader.info?.id || (info?.identity + ":" + Date.now());
+        const role = info?.identity && info.identity === localIdentity ? "you" : "ava";
+        let text = "";
+        for await (const chunk of reader) { text += chunk; upsertBubble(id, role, text, false); }
+        upsertBubble(id, role, text, true);
+      });
+    } catch (e) { /* older SDK: fall back to event below */ }
+
+    // Fallback for SDKs that still emit the deprecated event.
+    room.on(LK.RoomEvent.TranscriptionReceived, (segments, participant) => {
+      const role = participant && participant.identity === localIdentity ? "you" : "ava";
+      for (const s of segments) upsertBubble(s.id, role, s.text, s.final);
+    });
+
+    await room.connect(url, token);
+    await room.localParticipant.setMicrophoneEnabled(true);
+
+    $("micBtn").className = "mic-btn live"; $("micBtn").innerHTML = "⏹"; $("micBtn").title = "End call";
+    $("micBtn").disabled = false;
+    setStatus("live", "Live");
+  } catch (e) {
+    console.error(e);
+    setStatus("error", "Connection failed");
+    toast("Couldn't start the call: " + e.message);
+    $("micBtn").disabled = false;
+    room = null;
+  } finally { connecting = false; }
+}
+
+async function endCall(remote) {
+  if (room && !remote) await room.disconnect();
+  room = null; localIdentity = null;
+  $("micBtn").className = "mic-btn"; $("micBtn").innerHTML = "🎙️"; $("micBtn").title = "Start call";
+  $("ctaTitle").textContent = "Talk to Ava";
+  $("ctaText").textContent = "Click the mic and allow your microphone to place a live order.";
+  setStatus("", "Idle");
+}
+
+$("micBtn").addEventListener("click", () => (room ? endCall(false) : startCall()));
+loadMenu();
+
+// Pull the restaurant name from the menu server if it ever exposes it; default stays.
+</script>
+</body>
+</html>
