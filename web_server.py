@@ -91,9 +91,18 @@ def menu() -> JSONResponse:
 
 
 @app.post("/api/connect", response_model=ConnectResponse)
-async def connect() -> ConnectResponse:
+async def connect(caller_id: str | None = None) -> ConnectResponse:
     """
     Mint a browser token for a brand-new room and dispatch Ava into it.
+
+    `caller_id`: a stable per-browser id (see web/index.html, which persists
+    one in localStorage) used as the LiveKit participant identity. Every
+    call still gets its own fresh room, but reusing the same identity across
+    sessions is what lets main.py's `_extract_caller_phone` -> recall/recent-
+    order lookup recognize a "returning" browser tester at all -- without
+    this, each session minted a brand-new random identity and every browser
+    test looked like a first-time caller, no matter how many times you
+    called back.
     """
     if not (LIVEKIT_URL and LIVEKIT_API_KEY and LIVEKIT_API_SECRET):
         raise HTTPException(
@@ -104,7 +113,7 @@ async def connect() -> ConnectResponse:
 
     suffix = secrets.token_hex(3)
     room_name = f"web-call-{suffix}"
-    identity = f"web-caller-{suffix}"
+    identity = caller_id or f"web-caller-{suffix}"
 
     # 1) Dispatch the agent into the room (agent_name means it won't auto-join).
     lkapi = api.LiveKitAPI(
