@@ -488,6 +488,7 @@ class OrderItem:
     quantity: int = 1
     notes: str = ""
     unit_price: float = 0.0
+    description: str = ""
 
 
 @dataclass

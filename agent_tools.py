@@ -85,7 +85,8 @@ async def remove_item_from_order(context: RunContext[CallState], item_name: str)
 
 @function_tool
 async def review_current_order(context: RunContext[CallState]) -> dict:
-    """Return the current in-progress cart plus its subtotal so both can be read back to the caller for confirmation."""
+    """Return the current in-progress cart (including each item's `description`)
+    plus its subtotal, so both can be read back to the caller for confirmation."""
     return await order_logic.review_current_order(context.userdata)
 
 
@@ -122,13 +123,13 @@ async def save_customer_profile(
 ) -> dict:
     """
     Save the caller's name and delivery address for this order. Ask the
-    caller for their house/apartment number, street name, and city before
-    calling this (a zip code is nice to have but not required). Vicinity
-    checking is currently disabled, so every address is accepted.
+    caller only for their house/apartment number and street name -- do not
+    ask for city, state, or zip. Vicinity/delivery-zone checking is
+    currently disabled, so every address is accepted as given.
 
     Args:
         name: The customer's full name.
-        delivery_address: Free-text delivery address, e.g. "123 Main St, Austin, TX".
+        delivery_address: Free-text delivery address, e.g. "123 Main St".
     """
     return await order_logic.save_customer_profile(context.userdata, name, delivery_address)
 

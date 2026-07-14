@@ -58,8 +58,13 @@ async def add_item_to_order(
             quantity=max(1, int(quantity)),
             notes=special_instructions.strip(),
             unit_price=menu_item["price"],
+            description=menu_item.get("description", ""),
         )
     )
+    # Deliberately NOT returning a running total here -- only
+    # `review_current_order` computes/returns a subtotal. This keeps the LLM
+    # from improvising a price after each add (that's what was causing
+    # inconsistent totals during read-back).
     return {"added": True, "cart": [item.__dict__ for item in state.cart]}
 
 
@@ -70,10 +75,22 @@ async def list_menu(state: CallState, category: str = "") -> dict:
 
 
 async def remove_item_from_order(state: CallState, item_name: str) -> dict:
-    """Remove a previously added item from the cart by (case-insensitive) name."""
+    """
+    Remove a previously added item from the cart. Uses the same forgiving
+    substring match as `add_item_to_order`/menu lookup (e.g. "pizza" matches
+    a cart line named "Large Pepperoni Pizza") instead of requiring an exact
+    name -- an exact-only match was silently failing on vague references,
+    forcing an extra back-and-forth turn to get the item removed (this is
+    what shows up as "removing an item takes longer than other replies").
+    """
     before = len(state.cart)
     target = item_name.strip().lower()
-    state.cart[:] = [item for item in state.cart if item.name.lower() != target]
+    if target:
+        state.cart[:] = [
+            item
+            for item in state.cart
+            if target not in item.name.lower() and item.name.lower() not in target
+        ]
     removed = before != len(state.cart)
     return {"removed": removed, "cart": [item.__dict__ for item in state.cart]}
 
@@ -113,49 +130,50 @@ async def check_delivery_zone(state: CallState, address: str) -> dict:
     Quick "do you deliver to me?" check, without persisting anything to the
     customer's profile yet.
 
-    NOTE: the local Shapely polygon vicinity check is DISABLED for now --
-    DELIVERY_ZONE_POLYGON in backend_services.py is just a placeholder box
-    around Austin, TX, so every real address was resolving as "outside the
-    zone" and the agent kept looping asking for the address again. Delivery
-    is treated as available everywhere until a real polygon (or a proper
-    delivery-radius API) is wired up. To re-enable, uncomment the
-    is_within_delivery_zone block below.
+    NOTE: geofencing/vicinity checking is DISABLED for now -- both the
+    Shapely polygon check AND the Nominatim geocode network call are
+    commented out below. DELIVERY_ZONE_POLYGON in backend_services.py is
+    just a placeholder box around Austin, TX, so every real address was
+    resolving as "outside the zone", and the live network round-trip to
+    Nominatim was adding latency/failure risk mid-call. Delivery is treated
+    as available everywhere for every address until a real polygon (or a
+    proper delivery-radius API) is wired up. To re-enable, uncomment the
+    geocode + is_within_delivery_zone block below.
     """
-    geo = db.geocode_address(address)
-    if geo is None:
-        return {"resolved": False, "message": "Could not resolve that address."}
+    # geo = db.geocode_address(address)
+    # if geo is None:
+    #     return {"resolved": False, "message": "Could not resolve that address."}
     # in_zone = db.is_within_delivery_zone(geo["latitude"], geo["longitude"])
-    in_zone = True
     return {
         "resolved": True,
-        "in_delivery_zone": in_zone,
-        "resolved_address": geo["display_name"],
+        "in_delivery_zone": True,
+        "resolved_address": address,
     }
 
 
 async def save_customer_profile(state: CallState, name: str, delivery_address: str) -> dict:
     """
     Save/update the caller's name + delivery address (house/apartment
-    number, street, and city) and persist it onto `state` and SQLite.
+    number and street) and persist it onto `state` and SQLite.
 
-    NOTE: the local geofencing/vicinity check is DISABLED for now --
-    DELIVERY_ZONE_POLYGON in backend_services.py is just a placeholder box
-    around Austin, TX, so every real address was resolving as "outside the
-    zone" and the agent kept getting stuck re-asking for the address. We
-    still geocode (best-effort) to store lat/lng for later use, but we never
-    block or reject on the geofencing check, and a failed geocode no longer
-    blocks saving either -- the address is always saved as given. To
-    re-enable real vicinity checking, uncomment the is_within_delivery_zone
-    line below and wire up a real DELIVERY_ZONE_POLYGON for your
-    restaurant's actual location.
+    NOTE: geofencing/vicinity checking is DISABLED for now -- both the
+    Shapely polygon check AND the Nominatim geocode network call are
+    commented out below. DELIVERY_ZONE_POLYGON in backend_services.py is
+    just a placeholder box around Austin, TX, so every real address was
+    resolving as "outside the zone", and the live network round-trip to
+    Nominatim was adding latency/failure risk mid-call (and contributing to
+    the agent looping on "I couldn't understand that"). The address is now
+    always saved as given, with no geocoding and no blocking. To re-enable,
+    uncomment the geocode + is_within_delivery_zone lines below and wire up
+    a real DELIVERY_ZONE_POLYGON for your restaurant's actual location.
     """
-    geo = db.geocode_address(delivery_address)
-
+    # geo = db.geocode_address(delivery_address)
     # in_zone = db.is_within_delivery_zone(geo["latitude"], geo["longitude"]) if geo else True
+    # lat = geo["latitude"] if geo else None
+    # lng = geo["longitude"] if geo else None
     in_zone = True
-
-    lat = geo["latitude"] if geo else None
-    lng = geo["longitude"] if geo else None
+    lat = None
+    lng = None
 
     state.customer_name = name
     state.delivery_address = delivery_address
@@ -174,7 +192,7 @@ async def save_customer_profile(state: CallState, name: str, delivery_address: s
     return {
         "saved": True,
         "in_delivery_zone": in_zone,
-        "resolved_address": geo["display_name"] if geo else delivery_address,
+        "resolved_address": delivery_address,
     }
 
 

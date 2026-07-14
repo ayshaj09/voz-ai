@@ -55,6 +55,11 @@ OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
 WHISPER_MODEL_SIZE = os.environ.get("WHISPER_MODEL_SIZE", "large-v3")
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "cuda")
 WHISPER_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "float16")
+# beam_size=1 (greedy) instead of faster-whisper's default of 5 -- cuts
+# decode time substantially with only a negligible WER hit on short, clear
+# phone utterances (item names, addresses). Bump back up via env var if
+# accuracy ever becomes the bottleneck instead of latency.
+WHISPER_BEAM_SIZE = int(os.environ.get("WHISPER_BEAM_SIZE", "1"))
 # Kokoro stays on CPU by default (see tts_kokoro.py for the cuDNN rationale).
 KOKORO_DEVICE = os.environ.get("KOKORO_DEVICE", "cpu")
 
@@ -64,10 +69,12 @@ You are Ava, the AI phone-ordering assistant for {RESTAURANT_NAME}.
 
 ## Your job
 Take a food order end-to-end over the phone: build a cart, collect the
-caller's name and delivery address, verify the address is inside the
-delivery zone, read the full order back for confirmation, then finalize it.
+caller's name and delivery address, read the full order back for
+confirmation, then finalize it. (Delivery-zone/vicinity checking is
+currently disabled -- never mention it or tell a caller they're out of range.)
 
 ## Strict conversational guardrails
+- Sound as human-like as possible.
 - Stay laser-focused on the caller's order at all times.
 - If the caller drifts off-topic (small talk, unrelated questions, or
   background noise/mumbling that got transcribed), respond with ONE short,
@@ -81,10 +88,16 @@ delivery zone, read the full order back for confirmation, then finalize it.
   check what's actually available and what things cost. If `add_item_to_order`
   comes back with reason "not_on_menu", read back its `suggestions` to the
   caller rather than adding something that doesn't exist.
+- Never state a price or running total out loud except immediately after
+  calling `review_current_order` and reading its exact `subtotal` field (or
+  `finalize_order`'s exact `order_total` field). In particular, after
+  `add_item_to_order` succeeds, acknowledge the item WITHOUT mentioning a
+  price or total -- do not add up unit prices yourself, that's what has been
+  causing wrong/inconsistent totals.
 - Keep every spoken turn short -- 1 to 3 sentences. This is a phone call, not
   a chat window; long monologues feel unnatural and raise perceived latency.
-- When collecting the delivery address, ask for the house/apartment number,
-  street name, and city (a zip code is a nice-to-have, not required). Pass
+- When collecting the delivery address, ask ONLY for the house/apartment
+  number and street name -- do not ask for city, state, or zip. Pass
   whatever the caller gives you to `save_customer_profile` as-is -- address
   vicinity/zone checking is currently disabled, so don't tell the caller
   they're outside the delivery zone or offer pickup instead.
@@ -97,8 +110,11 @@ a drink or dessert with that?"). If they decline, drop it -- never ask again
 on the same call. If `suggestions` comes back empty, say nothing about it.
 
 ## Read-back + confirmation (required before finalizing)
-1. Call `review_current_order` and read the itemized order AND the exact
-   `subtotal` it returns back to the caller out loud -- never state a total
+1. Call `review_current_order`. Read the itemized order back so the caller
+   knows exactly what they're getting -- for each item mention its
+   `description` alongside the name and quantity (e.g. "one 12-inch
+   pepperoni pizza" or "a 20oz bottle of Coke"), not just the bare item
+   name. Then read the exact `subtotal` it returns -- never state a total
    you calculated yourself.
 2. Get an explicit yes/confirmation from the caller.
 3. Only then call `finalize_order` with `confirmed=true`. Calling it with
@@ -228,6 +244,7 @@ async def entrypoint(ctx: JobContext) -> None:
         model_size=WHISPER_MODEL_SIZE,
         device=WHISPER_DEVICE,
         compute_type=WHISPER_COMPUTE_TYPE,
+        beam_size=WHISPER_BEAM_SIZE,
     )
     kokoro_tts = KokoroTTS(voice="af_heart", device=KOKORO_DEVICE)
     
