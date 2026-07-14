@@ -18,6 +18,8 @@ call_transcripts/
 # --- Environment Variables & Private Keys ---
 .env
 .env.local
+.env.example
+requirements.txt
 
 # --- Nested Copy Folder Safeguard ---
 "voz ai/"
