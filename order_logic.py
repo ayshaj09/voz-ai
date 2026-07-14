@@ -79,8 +79,33 @@ async def remove_item_from_order(state: CallState, item_name: str) -> dict:
 
 
 async def review_current_order(state: CallState) -> dict:
-    """Return the current cart contents, e.g. to read back for confirmation."""
-    return {"cart": [item.__dict__ for item in state.cart]}
+    """Return the current cart contents plus the subtotal, e.g. to read back
+    for confirmation -- read the returned `subtotal` out loud rather than
+    adding up prices yourself."""
+    cart = [item.__dict__ for item in state.cart]
+    subtotal = round(sum(item["quantity"] * item["unit_price"] for item in cart), 2)
+    return {"cart": cart, "subtotal": subtotal}
+
+
+async def get_upsell_suggestions(state: CallState) -> dict:
+    """
+    Suggest a drink and/or dessert the caller hasn't already ordered, for a
+    single low-pressure upsell offer before the order is read back. Returns
+    an empty list if the cart already has something from both categories.
+    """
+    cart_categories = {
+        db.get_menu_item(item.name)["category"]
+        for item in state.cart
+        if db.get_menu_item(item.name)
+    }
+    wanted_categories = [c for c in ("Drinks", "Desserts") if c not in cart_categories]
+    if not wanted_categories:
+        return {"suggestions": []}
+
+    suggestions = []
+    for category in wanted_categories:
+        suggestions.extend(db.get_menu(category))
+    return {"suggestions": suggestions}
 
 
 async def check_delivery_zone(state: CallState, address: str) -> dict:
@@ -140,11 +165,24 @@ async def save_customer_profile(state: CallState, name: str, delivery_address: s
     }
 
 
-async def finalize_order(state: CallState) -> dict:
+async def finalize_order(state: CallState, confirmed: bool = False) -> dict:
     """
     Confirm and persist the final order once cart + name + a deliverable
     address are all present. Clears the cart on success.
+
+    `confirmed` must be True -- only pass True after you have read the full
+    itemized order and subtotal (from `review_current_order`) back to the
+    caller out loud and they've explicitly said yes.
     """
+    if not confirmed:
+        return {
+            "placed": False,
+            "reason": "not_confirmed",
+            "message": (
+                "Read the itemized order and subtotal back to the caller, get "
+                "an explicit yes, then call finalize_order again with confirmed=true."
+            ),
+        }
     if not state.cart:
         return {"placed": False, "reason": "empty_cart"}
     if not state.delivery_address:
@@ -169,6 +207,25 @@ async def finalize_order(state: CallState) -> dict:
         "order_id": order_id,
         "order_total": order_total,
         "eta_minutes": 35,
+    }
+
+
+async def check_order_status(state: CallState) -> dict:
+    """
+    Look up the caller's most recent order and its current kitchen status
+    (received / accepted / in_progress / shipped), so the agent can answer
+    "where's my order?" with the real status instead of guessing.
+    """
+    order = db.get_last_order(state.caller_phone)
+    if not order:
+        return {"found": False}
+    return {
+        "found": True,
+        "order_id": order["order_id"],
+        "status": order["status"],
+        "items": order["items"],
+        "order_total": order["order_total"],
+        "placed_at": order["created_at"],
     }
 
 

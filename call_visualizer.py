@@ -72,6 +72,14 @@ class CallTranscriptLogger:
         self._dir.mkdir(parents=True, exist_ok=True)
         self._path = self._dir / f"{call_id}.jsonl"
         print(f"{_DIM}[call transcript recording to {self._path}]{_RESET}")
+        # Guards against the same line being printed twice: some combination
+        # of StreamAdapter re-emitting a "final" transcript and/or the SDK
+        # re-firing conversation_item_added for an already-seen chat item was
+        # observed to double (or triple) print identical lines to the
+        # terminal. Track what's already been shown and skip exact repeats.
+        self._last_user_text: str | None = None
+        self._last_agent_text: str | None = None
+        self._seen_item_ids: set[str] = set()
 
     def _write(self, record: dict) -> None:
         record["ts"] = time.time()
@@ -95,6 +103,9 @@ class CallTranscriptLogger:
             text = getattr(event, "transcript", "")
             if not text:
                 return
+            if text == self._last_user_text:
+                return
+            self._last_user_text = text
             print(f"{_CYAN}Caller:{_RESET} {text}")
             self._write({"type": "user_transcript", "text": text})
 
@@ -105,9 +116,18 @@ class CallTranscriptLogger:
             text = getattr(item, "text_content", None) or _extract_text(
                 getattr(item, "content", None)
             )
-            if role == "assistant" and text:
-                print(f"{_GREEN}Ava:{_RESET} {text}")
-                self._write({"type": "agent_reply", "text": text})
+            if role != "assistant" or not text:
+                return
+            item_id = getattr(item, "id", None)
+            if item_id is not None:
+                if item_id in self._seen_item_ids:
+                    return
+                self._seen_item_ids.add(item_id)
+            if text == self._last_agent_text:
+                return
+            self._last_agent_text = text
+            print(f"{_GREEN}Ava:{_RESET} {text}")
+            self._write({"type": "agent_reply", "text": text})
 
         @session.on("function_tools_executed")
         def _on_tools_executed(event: Any) -> None:

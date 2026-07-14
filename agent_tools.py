@@ -85,8 +85,19 @@ async def remove_item_from_order(context: RunContext[CallState], item_name: str)
 
 @function_tool
 async def review_current_order(context: RunContext[CallState]) -> dict:
-    """Return the current in-progress cart so it can be read back to the caller for confirmation."""
+    """Return the current in-progress cart plus its subtotal so both can be read back to the caller for confirmation."""
     return await order_logic.review_current_order(context.userdata)
+
+
+@function_tool
+async def get_upsell_suggestions(context: RunContext[CallState]) -> dict:
+    """
+    Get a drink and/or dessert suggestion the caller hasn't already ordered.
+    Call this once the cart has at least one food item, then offer ONE of the
+    returned suggestions in a single low-pressure sentence. Never ask twice
+    if declined, and skip this entirely if `suggestions` comes back empty.
+    """
+    return await order_logic.get_upsell_suggestions(context.userdata)
 
 
 @function_tool
@@ -121,14 +132,29 @@ async def save_customer_profile(
 
 
 @function_tool
-async def finalize_order(context: RunContext[CallState]) -> dict:
+async def finalize_order(context: RunContext[CallState], confirmed: bool = False) -> dict:
     """
     Confirm and place the final order once the caller has confirmed all
     items, their name, and a deliverable address. Persists the order to
     order_history and returns a confirmation summary (order id, total, ETA).
-    Only call this after reading the full order back to the caller out loud.
+
+    Args:
+        confirmed: Only pass True after you've called `review_current_order`,
+            read the itemized order and subtotal back out loud, and the
+            caller has explicitly said yes. Passing False (or omitting this)
+            returns a reminder to do that instead of placing the order.
     """
-    return await order_logic.finalize_order(context.userdata)
+    return await order_logic.finalize_order(context.userdata, confirmed)
+
+
+@function_tool
+async def check_order_status(context: RunContext[CallState]) -> dict:
+    """
+    Look up the caller's most recent order and its current kitchen status
+    (received, accepted, in_progress, or shipped). Use this whenever a
+    caller asks about an existing order instead of guessing at a status.
+    """
+    return await order_logic.check_order_status(context.userdata)
 
 
 @function_tool
@@ -151,8 +177,10 @@ ALL_TOOLS = [
     add_item_to_order,
     remove_item_from_order,
     review_current_order,
+    get_upsell_suggestions,
     check_delivery_zone,
     save_customer_profile,
     finalize_order,
+    check_order_status,
     log_off_topic_deflection,
 ]

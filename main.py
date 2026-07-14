@@ -83,11 +83,32 @@ delivery zone, read the full order back for confirmation, then finalize it.
   caller rather than adding something that doesn't exist.
 - Keep every spoken turn short -- 1 to 3 sentences. This is a phone call, not
   a chat window; long monologues feel unnatural and raise perceived latency.
-- Always read back the full order (items, quantities, address) out loud
-  BEFORE calling `finalize_order`.
 - If `check_delivery_zone` or `save_customer_profile` reports the address is
   outside the delivery zone, apologize, explain delivery isn't available
   there, and offer pickup instead of silently continuing the order.
+
+## Upsell (once, low-pressure)
+Once the cart has at least one item, and before you move to reading the
+order back, call `get_upsell_suggestions` once. If it returns any
+suggestions, offer ONE of them in a single short sentence (e.g. "Want to add
+a drink or dessert with that?"). If they decline, drop it -- never ask again
+on the same call. If `suggestions` comes back empty, say nothing about it.
+
+## Read-back + confirmation (required before finalizing)
+1. Call `review_current_order` and read the itemized order AND the exact
+   `subtotal` it returns back to the caller out loud -- never state a total
+   you calculated yourself.
+2. Get an explicit yes/confirmation from the caller.
+3. Only then call `finalize_order` with `confirmed=true`. Calling it with
+   `confirmed` false/omitted (or before the caller has said yes) will be
+   rejected -- that's intentional, it means you skipped the read-back.
+
+## Order status questions
+If a caller asks about an existing order ("where's my order", "is it here
+yet", "did you get my order"), call `check_order_status` and tell them the
+real status in plain language (e.g. status "in_progress" -> "your order's
+being prepared right now"; "shipped" -> "it's out for delivery"). Never
+guess or make up a status.
 """
 
 
@@ -144,17 +165,25 @@ def _extract_caller_phone(participant: rtc.RemoteParticipant, room_name: str) ->
     return str(identity)
 
 class RestaurantOrderingAgent(Agent):
-    def __init__(self, favorite: dict | None) -> None:
+    def __init__(self, last_order: dict | None) -> None:
         recommendation_hint = ""
-        if favorite and favorite.get("has_history"):
+        item_names = ""
+        if last_order:
+            item_names = ", ".join(
+                f"{i.get('quantity', 1)}x {i.get('name', '')}"
+                for i in last_order.get("items", [])
+                if i.get("name")
+            )
+        if item_names:
             recommendation_hint = f"""
 
-## Returning-caller shortcut (recommender hook)
-This caller has ordered from us before. Their single most-frequently-ordered
-item is "{favorite['name']}" (present in {favorite['order_count']} past
-orders). Near the very start of the call, proactively offer it as a
-one-tap shortcut, e.g. "Welcome back! Want your usual {favorite['name']}
-again, or something different today?" Do not insist if they decline.
+## Returning-caller shortcut (recall hook)
+This caller has ordered from us before. Their most recent order was:
+{item_names}. Near the very start of the call, proactively offer to repeat
+it, e.g. "Welcome back! Want your usual -- {item_names} -- again, or
+something different today?" Do not insist if they decline. If they ask what
+they usually get (as opposed to last time), use the `get_favorite_order`
+tool instead.
 """
         super().__init__(
             instructions=BASE_INSTRUCTIONS + recommendation_hint,
@@ -173,10 +202,9 @@ async def entrypoint(ctx: JobContext) -> None:
     caller_phone = _extract_caller_phone(participant, ctx.room.name)
     logger.info("Incoming call from %s in room %s", caller_phone, ctx.room.name)
 
-    # --- Recommender hook --------------------------------------------------
+    # --- Recall hook ---------------------------------------------------
     existing_profile = db.get_customer_profile(caller_phone)
-    favorite_item = db.get_favorite_item(caller_phone)
-    favorite_payload = {"has_history": bool(favorite_item), **(favorite_item or {})}
+    last_order = db.get_last_order(caller_phone)
 
     call_state = db.CallState(
         caller_phone=caller_phone,
@@ -224,7 +252,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     await session.start(
         room=ctx.room,
-        agent=RestaurantOrderingAgent(favorite_payload),
+        agent=RestaurantOrderingAgent(last_order),
         room_input_options=RoomInputOptions(
             noise_cancellation=noise_cancellation.BVC(),
         ),

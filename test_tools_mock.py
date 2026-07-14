@@ -134,13 +134,21 @@ async def main() -> None:
     check("cart stays empty after a rejected item", len(reject_state.cart) == 0)
 
     print("\n== 9. finalize_order guardrails ==")
+    unconfirmed_state = db.CallState(caller_phone=caller_phone)
+    await order_logic.add_item_to_order(unconfirmed_state, "Large Pepperoni Pizza", 1)
+    unconfirmed_state.delivery_address = "123 Congress Ave, Austin, TX"
+    unconfirmed_state.is_in_delivery_zone = True
+    result = await order_logic.finalize_order(unconfirmed_state)  # confirmed defaults to False
+    check("finalize_order rejects an unconfirmed order", result.get("reason") == "not_confirmed")
+    check("cart is untouched when not confirmed", len(unconfirmed_state.cart) == 1)
+
     empty_state = db.CallState(caller_phone=caller_phone)
-    result = await order_logic.finalize_order(empty_state)
+    result = await order_logic.finalize_order(empty_state, confirmed=True)
     check("finalize_order rejects an empty cart", result == {"placed": False, "reason": "empty_cart"})
 
     no_address_state = db.CallState(caller_phone=caller_phone)
     await order_logic.add_item_to_order(no_address_state, "Large Pepperoni Pizza", 1)
-    result = await order_logic.finalize_order(no_address_state)
+    result = await order_logic.finalize_order(no_address_state, confirmed=True)
     check(
         "finalize_order rejects missing delivery address",
         result == {"placed": False, "reason": "missing_address"},
@@ -151,18 +159,53 @@ async def main() -> None:
     await order_logic.add_item_to_order(happy_state, "Large Pepperoni Pizza", 2)
     happy_state.delivery_address = "123 Congress Ave, Austin, TX"
     happy_state.is_in_delivery_zone = True
-    result = await order_logic.finalize_order(happy_state)
+    review = await order_logic.review_current_order(happy_state)
+    check("review_current_order reports subtotal == 29.98", review["subtotal"] == 29.98)
+    result = await order_logic.finalize_order(happy_state, confirmed=True)
     check("order placed successfully", result["placed"] is True)
     check("order_total == 2 * 14.99 == 29.98 (real menu price)", result["order_total"] == 29.98)
     check("cart is cleared after finalize", len(happy_state.cart) == 0)
+    placed_order_id = result["order_id"]
 
-    print("\n== 11. Off-topic deflection counter ==")
+    print("\n== 11. Upsell suggestions exclude items already in the cart ==")
+    upsell_state = db.CallState(caller_phone=caller_phone)
+    await order_logic.add_item_to_order(upsell_state, "Large Pepperoni Pizza", 1)
+    upsell = await order_logic.get_upsell_suggestions(upsell_state)
+    check(
+        "pizza-only cart gets Drinks + Desserts suggestions",
+        any(i["category"] == "Drinks" for i in upsell["suggestions"])
+        and any(i["category"] == "Desserts" for i in upsell["suggestions"]),
+    )
+    await order_logic.add_item_to_order(upsell_state, "Coke", 1)
+    await order_logic.add_item_to_order(upsell_state, "Chocolate Chip Cookie", 1)
+    upsell_after = await order_logic.get_upsell_suggestions(upsell_state)
+    check(
+        "no suggestions once cart already has a drink + dessert",
+        upsell_after["suggestions"] == [],
+    )
+
+    print("\n== 12. Kitchen status pipeline ==")
+    status_check = await order_logic.check_order_status(db.CallState(caller_phone=caller_phone))
+    check("check_order_status finds the just-placed order", status_check.get("found") is True)
+    check("new order starts as 'received'", status_check.get("status") == "received")
+
+    updated = db.update_order_status(placed_order_id, "accepted")
+    check("update_order_status applies a valid transition", updated is not None and updated["status"] == "accepted")
+    invalid = db.update_order_status(placed_order_id, "not_a_real_status")
+    check("update_order_status rejects an invalid status", invalid is None)
+    active = db.get_active_orders()
+    check("get_active_orders includes the updated order", any(o["order_id"] == placed_order_id and o["status"] == "accepted" for o in active))
+
+    last_order = db.get_last_order(caller_phone)
+    check("get_last_order returns the most recent order", last_order is not None and last_order["order_id"] == placed_order_id)
+
+    print("\n== 13. Off-topic deflection counter ==")
     qa_state = db.CallState(caller_phone=caller_phone)
     await order_logic.log_off_topic_deflection(qa_state, "weather small talk")
     await order_logic.log_off_topic_deflection(qa_state, "asked about the WiFi password")
     check("off_topic_strikes incremented twice", qa_state.off_topic_strikes == 2)
 
-    print("\n== 12. Optional: live Nominatim geocoding (network-dependent, skipped gracefully) ==")
+    print("\n== 14. Optional: live Nominatim geocoding (network-dependent, skipped gracefully) ==")
     try:
         geo = db.geocode_address("1600 Amphitheatre Parkway, Mountain View, CA")
         if geo is None:

@@ -144,9 +144,37 @@ async def connect() -> ConnectResponse:
     )
 
 
+class StatusUpdateRequest(BaseModel):
+    status: str
+
+
+@app.get("/api/kitchen/orders")
+def kitchen_orders() -> JSONResponse:
+    """All recent orders (any status), most recent first, for the kitchen display."""
+    return JSONResponse({"orders": db.get_active_orders(), "statuses": db.ORDER_STATUSES})
+
+
+@app.post("/api/kitchen/orders/{order_id}/status")
+def kitchen_update_status(order_id: int, body: StatusUpdateRequest) -> JSONResponse:
+    """Kitchen staff mark an order accepted / in_progress / shipped."""
+    updated = db.update_order_status(order_id, body.status)
+    if updated is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid order id {order_id} or status {body.status!r} "
+            f"(must be one of {db.ORDER_STATUSES}).",
+        )
+    return JSONResponse(updated)
+
+
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(os.path.join(WEB_DIR, "index.html"))
+
+
+@app.get("/kitchen")
+def kitchen_page() -> FileResponse:
+    return FileResponse(os.path.join(WEB_DIR, "kitchen.html"))
 
 
 # Serve any other static assets under /web (kept minimal; index.html is

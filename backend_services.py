@@ -61,8 +61,9 @@ CREATE TABLE IF NOT EXISTS order_history (
     phone_number   TEXT NOT NULL,
     items_json     TEXT NOT NULL,       -- JSON array: [{"name": "...", "quantity": 2, "notes": "..."}]
     order_total    REAL NOT NULL DEFAULT 0.0,
-    status         TEXT NOT NULL DEFAULT 'confirmed',
+    status         TEXT NOT NULL DEFAULT 'received',
     created_at     TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at     TEXT DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (phone_number) REFERENCES customers (phone_number)
 );
 
@@ -95,6 +96,16 @@ def get_conn():
 def init_db() -> None:
     with get_conn() as conn:
         conn.executescript(SCHEMA)
+        # CREATE TABLE IF NOT EXISTS won't retrofit columns onto a
+        # restaurant.db created before `updated_at` existed, so add it
+        # explicitly for any pre-existing installs (no-op on a fresh DB).
+        existing_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(order_history)")
+        }
+        if "updated_at" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE order_history ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP"
+            )
     seed_default_menu()
     logger.info("SQLite schema ready at %s", DB_PATH)
 
@@ -147,7 +158,7 @@ def get_order_history(phone_number: str, limit: int = 50) -> list[dict]:
         rows = conn.execute(
             """SELECT order_id, items_json, order_total, status, created_at
                FROM order_history WHERE phone_number = ?
-               ORDER BY created_at DESC LIMIT ?""",
+               ORDER BY order_id DESC LIMIT ?""",
             (phone_number, limit),
         ).fetchall()
     orders = []
@@ -175,10 +186,83 @@ def record_order(phone_number: str, items: list[dict], order_total: float) -> in
         )
         cur = conn.execute(
             """INSERT INTO order_history (phone_number, items_json, order_total, status)
-               VALUES (?, ?, ?, 'confirmed')""",
+               VALUES (?, ?, ?, 'received')""",
             (phone_number, json.dumps(items), order_total),
         )
         return cur.lastrowid
+
+
+# ---------------------------------------------------------------------------
+# Kitchen status pipeline
+# ---------------------------------------------------------------------------
+ORDER_STATUSES = ["received", "accepted", "in_progress", "shipped"]
+
+
+def get_order_by_id(order_id: int) -> Optional[dict]:
+    with get_conn() as conn:
+        row = conn.execute(
+            """SELECT oh.*, c.name AS customer_name, c.address AS customer_address
+               FROM order_history oh
+               LEFT JOIN customers c ON c.phone_number = oh.phone_number
+               WHERE oh.order_id = ?""",
+            (order_id,),
+        ).fetchone()
+    if not row:
+        return None
+    order = dict(row)
+    try:
+        order["items"] = json.loads(order.pop("items_json"))
+    except (json.JSONDecodeError, TypeError):
+        order["items"] = []
+    return order
+
+
+def update_order_status(order_id: int, status: str) -> Optional[dict]:
+    """Validate + apply a kitchen status transition. Returns the updated
+    order, or None if the order id doesn't exist or the status is invalid."""
+    if status not in ORDER_STATUSES:
+        return None
+    with _write_lock, get_conn() as conn:
+        cur = conn.execute(
+            """UPDATE order_history SET status = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE order_id = ?""",
+            (status, order_id),
+        )
+        if cur.rowcount == 0:
+            return None
+    return get_order_by_id(order_id)
+
+
+def get_active_orders(limit: int = 50) -> list[dict]:
+    """Every recent order (any status) for the kitchen display, most recent first."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT oh.*, c.name AS customer_name, c.address AS customer_address
+               FROM order_history oh
+               LEFT JOIN customers c ON c.phone_number = oh.phone_number
+               ORDER BY oh.order_id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    orders = []
+    for row in rows:
+        order = dict(row)
+        try:
+            order["items"] = json.loads(order.pop("items_json"))
+        except (json.JSONDecodeError, TypeError):
+            order["items"] = []
+        orders.append(order)
+    return orders
+
+
+def get_last_order(phone_number: str) -> Optional[dict]:
+    """
+    The single most recent order for this caller (by created_at), used both
+    for the "want your last order again?" recall hook and for answering
+    "what's the status of my order?" without the caller needing to know
+    their order id.
+    """
+    history = get_order_history(phone_number, limit=1)
+    return history[0] if history else None
 
 
 def get_favorite_item(phone_number: str) -> Optional[dict]:
