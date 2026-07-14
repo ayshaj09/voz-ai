@@ -52,7 +52,7 @@ class FasterWhisperSTT(stt.STT):
         device: str = "cuda",
         compute_type: str = "float16",
         language: str = "en",
-        beam_size: int = 5,
+        beam_size: int = 1,
         vad_filter: bool = False,  # upstream Silero VAD already gates speech vs. silence
     ) -> None:
         super().__init__(
