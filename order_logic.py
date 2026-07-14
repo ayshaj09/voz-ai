@@ -110,13 +110,22 @@ async def get_upsell_suggestions(state: CallState) -> dict:
 
 async def check_delivery_zone(state: CallState, address: str) -> dict:
     """
-    Quick "do you deliver to me?" check: geocode + local Shapely polygon test,
-    without persisting anything to the customer's profile yet.
+    Quick "do you deliver to me?" check, without persisting anything to the
+    customer's profile yet.
+
+    NOTE: the local Shapely polygon vicinity check is DISABLED for now --
+    DELIVERY_ZONE_POLYGON in backend_services.py is just a placeholder box
+    around Austin, TX, so every real address was resolving as "outside the
+    zone" and the agent kept looping asking for the address again. Delivery
+    is treated as available everywhere until a real polygon (or a proper
+    delivery-radius API) is wired up. To re-enable, uncomment the
+    is_within_delivery_zone block below.
     """
     geo = db.geocode_address(address)
     if geo is None:
         return {"resolved": False, "message": "Could not resolve that address."}
-    in_zone = db.is_within_delivery_zone(geo["latitude"], geo["longitude"])
+    # in_zone = db.is_within_delivery_zone(geo["latitude"], geo["longitude"])
+    in_zone = True
     return {
         "resolved": True,
         "in_delivery_zone": in_zone,
@@ -126,42 +135,46 @@ async def check_delivery_zone(state: CallState, address: str) -> dict:
 
 async def save_customer_profile(state: CallState, name: str, delivery_address: str) -> dict:
     """
-    Save/update the caller's name + delivery address, geocode it, run the
-    local geofencing check, and persist the result onto `state` and SQLite.
+    Save/update the caller's name + delivery address (house/apartment
+    number, street, and city) and persist it onto `state` and SQLite.
+
+    NOTE: the local geofencing/vicinity check is DISABLED for now --
+    DELIVERY_ZONE_POLYGON in backend_services.py is just a placeholder box
+    around Austin, TX, so every real address was resolving as "outside the
+    zone" and the agent kept getting stuck re-asking for the address. We
+    still geocode (best-effort) to store lat/lng for later use, but we never
+    block or reject on the geofencing check, and a failed geocode no longer
+    blocks saving either -- the address is always saved as given. To
+    re-enable real vicinity checking, uncomment the is_within_delivery_zone
+    line below and wire up a real DELIVERY_ZONE_POLYGON for your
+    restaurant's actual location.
     """
     geo = db.geocode_address(delivery_address)
-    if geo is None:
-        return {
-            "saved": False,
-            "reason": "could_not_geocode",
-            "message": (
-                "Could not pinpoint that address. Ask the caller to repeat it, "
-                "including street number, city, and zip code."
-            ),
-        }
 
-    in_zone = db.is_within_delivery_zone(geo["latitude"], geo["longitude"])
-    distance_km = db.distance_from_restaurant_km(geo["latitude"], geo["longitude"])
+    # in_zone = db.is_within_delivery_zone(geo["latitude"], geo["longitude"]) if geo else True
+    in_zone = True
+
+    lat = geo["latitude"] if geo else None
+    lng = geo["longitude"] if geo else None
 
     state.customer_name = name
     state.delivery_address = delivery_address
-    state.delivery_lat = geo["latitude"]
-    state.delivery_lng = geo["longitude"]
+    state.delivery_lat = lat
+    state.delivery_lng = lng
     state.is_in_delivery_zone = in_zone
 
     db.upsert_customer(
         phone_number=state.caller_phone,
         name=name,
         address=delivery_address,
-        address_lat=geo["latitude"],
-        address_lng=geo["longitude"],
+        address_lat=lat,
+        address_lng=lng,
     )
 
     return {
         "saved": True,
         "in_delivery_zone": in_zone,
-        "approx_distance_km": round(distance_km, 2),
-        "resolved_address": geo["display_name"],
+        "resolved_address": geo["display_name"] if geo else delivery_address,
     }
 
 
@@ -187,8 +200,11 @@ async def finalize_order(state: CallState, confirmed: bool = False) -> dict:
         return {"placed": False, "reason": "empty_cart"}
     if not state.delivery_address:
         return {"placed": False, "reason": "missing_address"}
-    if state.is_in_delivery_zone is False:
-        return {"placed": False, "reason": "outside_delivery_zone"}
+    # Vicinity/geofencing check is disabled for now (see save_customer_profile) --
+    # is_in_delivery_zone is always True, so this never blocks. Left here,
+    # commented, for when a real delivery-zone check is wired back in.
+    # if state.is_in_delivery_zone is False:
+    #     return {"placed": False, "reason": "outside_delivery_zone"}
 
     items_payload = [item.__dict__ for item in state.cart]
     order_total = round(

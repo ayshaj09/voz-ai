@@ -83,9 +83,11 @@ delivery zone, read the full order back for confirmation, then finalize it.
   caller rather than adding something that doesn't exist.
 - Keep every spoken turn short -- 1 to 3 sentences. This is a phone call, not
   a chat window; long monologues feel unnatural and raise perceived latency.
-- If `check_delivery_zone` or `save_customer_profile` reports the address is
-  outside the delivery zone, apologize, explain delivery isn't available
-  there, and offer pickup instead of silently continuing the order.
+- When collecting the delivery address, ask for the house/apartment number,
+  street name, and city (a zip code is a nice-to-have, not required). Pass
+  whatever the caller gives you to `save_customer_profile` as-is -- address
+  vicinity/zone checking is currently disabled, so don't tell the caller
+  they're outside the delivery zone or offer pickup instead.
 
 ## Upsell (once, low-pressure)
 Once the cart has at least one item, and before you move to reading the

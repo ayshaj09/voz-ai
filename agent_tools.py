@@ -103,10 +103,10 @@ async def get_upsell_suggestions(context: RunContext[CallState]) -> dict:
 @function_tool
 async def check_delivery_zone(context: RunContext[CallState], address: str) -> dict:
     """
-    Check whether a given address falls inside the restaurant's local
-    delivery zone, WITHOUT saving it to the customer's profile yet. Use this
-    for a quick "do you deliver to me?" question before collecting full
-    order details.
+    Look up/resolve a given address, WITHOUT saving it to the customer's
+    profile yet. Use this for a quick "do you deliver to me?" question
+    before collecting full order details. (Vicinity/zone checking is
+    currently disabled -- this always reports deliverable.)
 
     Args:
         address: Free-text address, e.g. "123 Main St, Austin, TX 78701".
@@ -121,8 +121,10 @@ async def save_customer_profile(
     delivery_address: str,
 ) -> dict:
     """
-    Save the caller's name and delivery address for this order, and run the
-    local geofencing check against the restaurant's delivery zone.
+    Save the caller's name and delivery address for this order. Ask the
+    caller for their house/apartment number, street name, and city before
+    calling this (a zip code is nice to have but not required). Vicinity
+    checking is currently disabled, so every address is accepted.
 
     Args:
         name: The customer's full name.
