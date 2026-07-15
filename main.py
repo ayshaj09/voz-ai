@@ -132,12 +132,26 @@ guess or make up a status.
 
 def prewarm(proc: JobProcess) -> None:
     """
-    Modified Prewarm: Only load the lightweight database initialization here
-    so console mode boots up instantly under the 10-second strict window.
-    The massive ML weight objects will load dynamically inside the entrypoint.
+    Loads the DB plus every heavy ML model once per worker process, cached on
+    proc.userdata. initialize_process_timeout (see WorkerOptions below) is
+    bumped to give this room to finish; entrypoint() just reads the cached
+    objects back out instead of reloading them on every single call.
     """
     db.init_db()
-    logger.info("Prewarm complete: Database ready. Deferring heavy ML allocation to entrypoint.")
+
+    proc.userdata["vad"] = silero.VAD.load(
+        min_silence_duration=0.4,
+        activation_threshold=0.5,
+    )
+    proc.userdata["whisper_stt"] = FasterWhisperSTT(
+        model_size=WHISPER_MODEL_SIZE,
+        device=WHISPER_DEVICE,
+        compute_type=WHISPER_COMPUTE_TYPE,
+        beam_size=WHISPER_BEAM_SIZE,
+    )
+    proc.userdata["kokoro_tts"] = KokoroTTS(voice="af_heart", device=KOKORO_DEVICE)
+
+    logger.info("Prewarm complete: DB + VAD + Whisper + Kokoro all resident in memory.")
 
 async def _wait_for_first_participant(
     room: rtc.Room, timeout: float = 15.0
@@ -230,26 +244,11 @@ async def entrypoint(ctx: JobContext) -> None:
         delivery_address=existing_profile.get("address") if existing_profile else None,
     )
 
-    # --- DYNAMIC LAZY LOADING FOR CONSOLE COMPATIBILITY -------------------
-    logger.info("Allocating voice engine pipelines inside active worker loop... ⏳")
-    
-    # Load VAD, Whisper, and Kokoro weights here, safely inside the active session context
-    vad = silero.VAD.load(
-        min_silence_duration=0.4,
-        activation_threshold=0.5,
-    )
-    # GPU-resident Whisper, driven entirely by the WHISPER_* env vars so the
-    # model/device/precision can be tuned for the host without a code change.
-    whisper_stt = FasterWhisperSTT(
-        model_size=WHISPER_MODEL_SIZE,
-        device=WHISPER_DEVICE,
-        compute_type=WHISPER_COMPUTE_TYPE,
-        beam_size=WHISPER_BEAM_SIZE,
-    )
-    kokoro_tts = KokoroTTS(voice="af_heart", device=KOKORO_DEVICE)
-    
-    logger.info("All engine components resident in memory! Launching session framework. 🚀")
-    # ----------------------------------------------------------------------
+    # VAD/Whisper/Kokoro were already loaded once in prewarm() -- just pull
+    # the cached instances out instead of reloading per call.
+    vad = ctx.proc.userdata["vad"]
+    whisper_stt = ctx.proc.userdata["whisper_stt"]
+    kokoro_tts = ctx.proc.userdata["kokoro_tts"]
 
     session: AgentSession[db.CallState] = AgentSession[db.CallState](
         vad=vad,
@@ -283,5 +282,14 @@ if __name__ == "__main__":
             entrypoint_fnc=entrypoint,
             prewarm_fnc=prewarm,
             agent_name="restaurant-ordering-agent",
+            # Default is 10s -- too tight for a CPU-only box where prewarm()
+            # has to cold-import torch/kokoro/faster-whisper and load the VAD
+            # + Whisper + Kokoro weights before signaling ready. Measured
+            # ~99s on a repo living under /mnt/c/... in WSL (the 9p bridge to
+            # the Windows filesystem is slow for the many small file reads a
+            # cold torch import does) -- moving the repo onto native WSL
+            # filesystem should cut this a lot; until then, keep the timeout
+            # generous rather than fighting spurious kills.
+            initialize_process_timeout=240.0,
         )
     )
