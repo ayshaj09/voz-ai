@@ -192,8 +192,20 @@ app.mount("/web", StaticFiles(directory=WEB_DIR), name="web")
 
 
 if __name__ == "__main__":
+    import threading
+    import webbrowser
+
     import uvicorn
 
     port = int(os.environ.get("WEB_PORT", "8000"))
-    print(f"\n  Ava web client:  http://localhost:{port}\n")
+    caller_url = f"http://localhost:{port}"
+    kitchen_url = f"http://localhost:{port}/kitchen"
+    print(f"\n  Ava web client:      {caller_url}")
+    print(f"  Kitchen order board: {kitchen_url}\n")
+
+    # Auto-open both tabs shortly after startup (delay gives uvicorn time to
+    # bind the port) so `python web_server.py` visibly brings up the kitchen
+    # screen too, instead of only the caller page.
+    threading.Timer(1.0, lambda: (webbrowser.open(caller_url), webbrowser.open(kitchen_url))).start()
+
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")

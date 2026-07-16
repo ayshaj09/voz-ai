@@ -41,6 +41,7 @@ from livekit.plugins import noise_cancellation, openai, silero
 
 import agent_tools
 import backend_services as db
+from call_metrics import LatencyMetricsRecorder
 from call_visualizer import CallTranscriptLogger
 from stt_whisper import FasterWhisperSTT
 from tts_kokoro import KokoroTTS
@@ -62,6 +63,14 @@ WHISPER_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "float16")
 WHISPER_BEAM_SIZE = int(os.environ.get("WHISPER_BEAM_SIZE", "1"))
 # Kokoro stays on CPU by default (see tts_kokoro.py for the cuDNN rationale).
 KOKORO_DEVICE = os.environ.get("KOKORO_DEVICE", "cpu")
+# How long the agent waits after the caller stops talking before treating the
+# turn as "done" and sending it to the LLM. Lowered from 0.4/2.5 -- the 2.5s
+# ceiling meant an uncertain end-of-speech call could add up to 2.5 real
+# seconds of dead air on top of STT/LLM/TTS time. Tune back up via env var if
+# callers get cut off mid-thought (e.g. mid-address, trailing off before a
+# number).
+MIN_ENDPOINTING_DELAY = float(os.environ.get("MIN_ENDPOINTING_DELAY", "0.3"))
+MAX_ENDPOINTING_DELAY = float(os.environ.get("MAX_ENDPOINTING_DELAY", "1.2"))
 
 
 BASE_INSTRUCTIONS = f"""
@@ -128,6 +137,24 @@ real status in plain language (e.g. status "in_progress" -> "your order's
 being prepared right now"; "shipped" -> "it's out for delivery"). Never
 guess or make up a status.
 """
+
+
+def _format_menu_for_prompt(menu_items: list[dict]) -> str:
+    """Group the (small, static) menu into a compact text block for the
+    system prompt -- lets the LLM answer browsing/price questions directly
+    instead of spending a full LLM->tool->LLM round trip on `list_menu` every
+    time. `add_item_to_order` still re-validates against the live DB, so
+    correctness at add-time is unaffected."""
+    by_category: dict[str, list[dict]] = {}
+    for item in menu_items:
+        by_category.setdefault(item["category"], []).append(item)
+    lines = []
+    for category, items in by_category.items():
+        lines.append(f"{category}:")
+        for item in items:
+            desc = f" -- {item['description']}" if item.get("description") else ""
+            lines.append(f"  - {item['name']}: ${item['price']:.2f}{desc}")
+    return "\n".join(lines)
 
 
 def prewarm(proc: JobProcess) -> None:
@@ -197,7 +224,15 @@ def _extract_caller_phone(participant: rtc.RemoteParticipant, room_name: str) ->
     return str(identity)
 
 class RestaurantOrderingAgent(Agent):
-    def __init__(self, last_order: dict | None) -> None:
+    def __init__(self, last_order: dict | None, menu_items: list[dict]) -> None:
+        menu_hint = f"""
+
+## Current menu (authoritative -- answer menu/price/availability questions
+directly from this, no need to call `list_menu` first for a plain browsing
+question). Still call `add_item_to_order` to actually add something -- it
+independently validates against the live menu and attaches the real price.
+{_format_menu_for_prompt(menu_items)}
+"""
         recommendation_hint = ""
         item_names = ""
         if last_order:
@@ -218,7 +253,7 @@ they usually get (as opposed to last time), use the `get_favorite_order`
 tool instead.
 """
         super().__init__(
-            instructions=BASE_INSTRUCTIONS + recommendation_hint,
+            instructions=BASE_INSTRUCTIONS + menu_hint + recommendation_hint,
             tools=agent_tools.ALL_TOOLS,
         )
 
@@ -235,8 +270,9 @@ async def entrypoint(ctx: JobContext) -> None:
     logger.info("Incoming call from %s in room %s", caller_phone, ctx.room.name)
 
     # --- Recall hook ---------------------------------------------------
-    existing_profile = db.get_customer_profile(caller_phone)
-    last_order = db.get_last_order(caller_phone)
+    existing_profile = await asyncio.to_thread(db.get_customer_profile, caller_phone)
+    last_order = await asyncio.to_thread(db.get_last_order, caller_phone)
+    menu_items = await asyncio.to_thread(db.get_menu)
 
     call_state = db.CallState(
         caller_phone=caller_phone,
@@ -260,17 +296,18 @@ async def entrypoint(ctx: JobContext) -> None:
         ),
         tts=kokoro_tts,
         userdata=call_state,
-        min_endpointing_delay=0.4,
-        max_endpointing_delay=2.5,
+        min_endpointing_delay=MIN_ENDPOINTING_DELAY,
+        max_endpointing_delay=MAX_ENDPOINTING_DELAY,
         allow_interruptions=True,
     )
 
     call_id = f"{ctx.room.name}_{int(time.time())}"
     CallTranscriptLogger(call_id=call_id).attach(session)
+    LatencyMetricsRecorder(call_id=call_id).attach(session)
 
     await session.start(
         room=ctx.room,
-        agent=RestaurantOrderingAgent(last_order),
+        agent=RestaurantOrderingAgent(last_order, menu_items),
         room_input_options=RoomInputOptions(
             noise_cancellation=noise_cancellation.BVC(),
         ),

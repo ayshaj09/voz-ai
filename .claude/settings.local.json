@@ -3,7 +3,14 @@
     "allow": [
       "PowerShell(& \".\\\\venv\\\\Scripts\\\\python.exe\" test_tools_mock.py 2>&1 | Select-Object -Last 60)",
       "Bash(wsl.exe -l -v)",
-      "Bash(wsl.exe -d Ubuntu-22.04 -- bash -lc 'cd /mnt/c/Users/PAVILION/Desktop/vozai && ls venv/bin/python3 -l && ./venv/bin/python3 test_tools_mock.py')"
+      "Bash(wsl.exe -d Ubuntu-22.04 -- bash -lc 'cd /mnt/c/Users/PAVILION/Desktop/vozai && ls venv/bin/python3 -l && ./venv/bin/python3 test_tools_mock.py')",
+      "Bash(python test_tools_mock.py)",
+      "PowerShell(Get-Command *)",
+      "PowerShell(py *)",
+      "PowerShell(& \".\\\\venv\\\\Scripts\\\\python.exe\" test_tools_mock.py)",
+      "Bash(./venv/bin/python3 test_tools_mock.py)",
+      "Bash(command -v wsl.exe wsl)",
+      "Bash(wsl.exe *)"
     ]
   }
 }

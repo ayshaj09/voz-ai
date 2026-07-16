@@ -13,6 +13,7 @@ Flash can call them; that's the ONLY place LiveKit-specific glue lives.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import backend_services as db
@@ -23,7 +24,7 @@ logger = logging.getLogger("order_logic")
 
 async def get_favorite_order(state: CallState) -> dict:
     """Look up the caller's single most-frequently-ordered item."""
-    favorite = db.get_favorite_item(state.caller_phone)
+    favorite = await asyncio.to_thread(db.get_favorite_item, state.caller_phone)
     if not favorite:
         return {"has_history": False}
     return {"has_history": True, **favorite}
@@ -42,9 +43,9 @@ async def add_item_to_order(
     (or the LLM) says, and attaches the real price so `finalize_order`
     totals correctly instead of guessing.
     """
-    menu_item = db.get_menu_item(item_name)
+    menu_item = await asyncio.to_thread(db.get_menu_item, item_name)
     if menu_item is None:
-        suggestions = db.search_menu(item_name)
+        suggestions = await asyncio.to_thread(db.search_menu, item_name)
         return {
             "added": False,
             "reason": "not_on_menu",
@@ -70,7 +71,7 @@ async def add_item_to_order(
 
 async def list_menu(state: CallState, category: str = "") -> dict:
     """Return the current available menu, optionally filtered to one category."""
-    items = db.get_menu(category or None)
+    items = await asyncio.to_thread(db.get_menu, category or None)
     return {"items": items}
 
 
@@ -110,18 +111,18 @@ async def get_upsell_suggestions(state: CallState) -> dict:
     single low-pressure upsell offer before the order is read back. Returns
     an empty list if the cart already has something from both categories.
     """
-    cart_categories = {
-        db.get_menu_item(item.name)["category"]
-        for item in state.cart
-        if db.get_menu_item(item.name)
-    }
+    menu_items = await asyncio.gather(
+        *(asyncio.to_thread(db.get_menu_item, item.name) for item in state.cart)
+    )
+    cart_categories = {mi["category"] for mi in menu_items if mi}
     wanted_categories = [c for c in ("Drinks", "Desserts") if c not in cart_categories]
     if not wanted_categories:
         return {"suggestions": []}
 
-    suggestions = []
-    for category in wanted_categories:
-        suggestions.extend(db.get_menu(category))
+    category_results = await asyncio.gather(
+        *(asyncio.to_thread(db.get_menu, category) for category in wanted_categories)
+    )
+    suggestions = [item for items in category_results for item in items]
     return {"suggestions": suggestions}
 
 
@@ -181,7 +182,8 @@ async def save_customer_profile(state: CallState, name: str, delivery_address: s
     state.delivery_lng = lng
     state.is_in_delivery_zone = in_zone
 
-    db.upsert_customer(
+    await asyncio.to_thread(
+        db.upsert_customer,
         phone_number=state.caller_phone,
         name=name,
         address=delivery_address,
@@ -229,7 +231,8 @@ async def finalize_order(state: CallState, confirmed: bool = False) -> dict:
         sum(item["quantity"] * item["unit_price"] for item in items_payload), 2
     )
 
-    order_id = db.record_order(
+    order_id = await asyncio.to_thread(
+        db.record_order,
         phone_number=state.caller_phone,
         items=items_payload,
         order_total=order_total,
@@ -250,7 +253,7 @@ async def check_order_status(state: CallState) -> dict:
     (received / accepted / in_progress / shipped), so the agent can answer
     "where's my order?" with the real status instead of guessing.
     """
-    order = db.get_last_order(state.caller_phone)
+    order = await asyncio.to_thread(db.get_last_order, state.caller_phone)
     if not order:
         return {"found": False}
     return {

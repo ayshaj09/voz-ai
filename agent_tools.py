@@ -28,6 +28,11 @@ from backend_services import CallState
 
 __all__ = ["ALL_TOOLS"]
 
+# How long the session must sit idle before a tool speaks a filler line --
+# short enough to mask a noticeably slow DB round trip, long enough that
+# fast/cached lookups never trigger it.
+_FILLER_DELAY = 0.7
+
 
 @function_tool
 async def get_favorite_order(context: RunContext[CallState]) -> dict:
@@ -36,7 +41,8 @@ async def get_favorite_order(context: RunContext[CallState]) -> dict:
     local order history. Use this to proactively suggest a "usual order"
     shortcut, or when the caller asks "what do I usually get?".
     """
-    return await order_logic.get_favorite_order(context.userdata)
+    async with context.with_filler("Let me pull that up.", delay=_FILLER_DELAY):
+        return await order_logic.get_favorite_order(context.userdata)
 
 
 @function_tool
@@ -98,7 +104,8 @@ async def get_upsell_suggestions(context: RunContext[CallState]) -> dict:
     returned suggestions in a single low-pressure sentence. Never ask twice
     if declined, and skip this entirely if `suggestions` comes back empty.
     """
-    return await order_logic.get_upsell_suggestions(context.userdata)
+    async with context.with_filler("One sec.", delay=_FILLER_DELAY):
+        return await order_logic.get_upsell_suggestions(context.userdata)
 
 
 @function_tool
@@ -131,7 +138,8 @@ async def save_customer_profile(
         name: The customer's full name.
         delivery_address: Free-text delivery address, e.g. "123 Main St".
     """
-    return await order_logic.save_customer_profile(context.userdata, name, delivery_address)
+    async with context.with_filler("Got it, one moment.", delay=_FILLER_DELAY):
+        return await order_logic.save_customer_profile(context.userdata, name, delivery_address)
 
 
 @function_tool
@@ -147,7 +155,8 @@ async def finalize_order(context: RunContext[CallState], confirmed: bool = False
             caller has explicitly said yes. Passing False (or omitting this)
             returns a reminder to do that instead of placing the order.
     """
-    return await order_logic.finalize_order(context.userdata, confirmed)
+    async with context.with_filler("Placing that now.", delay=_FILLER_DELAY):
+        return await order_logic.finalize_order(context.userdata, confirmed)
 
 
 @function_tool
