@@ -66,6 +66,16 @@
   .call-cta h2 { margin: 0 0 3px; font-size: 18px; }
   .call-cta p { margin: 0; color: var(--dim); font-size: 13.5px; }
 
+  .phone-field { margin-left: auto; display: flex; flex-direction: column; gap: 5px; }
+  .phone-field label { font-size: 11.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
+  .phone-field input {
+    width: 190px; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px;
+    padding: 9px 11px; color: var(--text); font-size: 13.5px; outline: none;
+  }
+  .phone-field input:focus { border-color: var(--accent); }
+  .phone-field input:disabled { opacity: .55; }
+  .phone-field .hint { font-size: 11px; color: var(--dim); }
+
   .transcript { flex: 1; padding: 18px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
   .empty { margin: auto; text-align: center; color: var(--dim); }
   .empty .big { font-size: 40px; margin-bottom: 8px; }
@@ -113,6 +123,11 @@
         <div class="call-cta">
           <h2 id="ctaTitle">Talk to Ava</h2>
           <p id="ctaText">Click the mic and allow your microphone to place a live order.</p>
+        </div>
+        <div class="phone-field">
+          <label for="phoneInput">Caller phone number</label>
+          <input type="tel" id="phoneInput" placeholder="e.g. 555-0123" autocomplete="off" />
+          <span class="hint">Leave blank for a random test caller</span>
         </div>
       </div>
       <div class="transcript" id="transcript">
@@ -226,12 +241,25 @@ function getOrCreateCallerId() {
   return id;
 }
 
+// If a phone number is typed in, it's used as the caller identity instead of
+// the random per-browser one -- that's what makes db.get_customer_profile /
+// get_favorite_item in main.py look up (and Ava recommend) a specific past
+// customer on demand, rather than whatever this browser last called as.
+function resolveCallerId() {
+  const typed = $("phoneInput").value.trim();
+  if (typed) {
+    localStorage.setItem("ava_test_phone", typed);
+    return typed;
+  }
+  return getOrCreateCallerId();
+}
+
 async function startCall() {
   if (connecting || room) return;
-  connecting = true; $("micBtn").disabled = true;
+  connecting = true; $("micBtn").disabled = true; $("phoneInput").disabled = true;
   setStatus("connecting", "Connecting…");
   try {
-    const callerId = encodeURIComponent(getOrCreateCallerId());
+    const callerId = encodeURIComponent(resolveCallerId());
     const res = await apiFetch(`/api/connect?caller_id=${callerId}`, { method: "POST" });
     if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
     const { url, token, identity } = await res.json();
@@ -277,6 +305,7 @@ async function startCall() {
     setStatus("error", "Connection failed");
     toast("Couldn't start the call: " + e.message);
     $("micBtn").disabled = false;
+    $("phoneInput").disabled = false;
     room = null;
   } finally { connecting = false; }
 }
@@ -285,12 +314,15 @@ async function endCall(remote) {
   if (room && !remote) await room.disconnect();
   room = null; localIdentity = null;
   $("micBtn").className = "mic-btn"; $("micBtn").innerHTML = "🎙️"; $("micBtn").title = "Start call";
+  $("phoneInput").disabled = false;
   $("ctaTitle").textContent = "Talk to Ava";
   $("ctaText").textContent = "Click the mic and allow your microphone to place a live order.";
   setStatus("", "Idle");
 }
 
 $("micBtn").addEventListener("click", () => (room ? endCall(false) : startCall()));
+const savedPhone = localStorage.getItem("ava_test_phone");
+if (savedPhone) $("phoneInput").value = savedPhone;
 loadMenu();
 
 // Pull the restaurant name from the menu server if it ever exposes it; default stays.
