@@ -93,42 +93,66 @@ currently disabled -- never mention it or tell a caller they're out of range.)
 - Every time you perform that redirect, silently call the
   `log_off_topic_deflection` tool (never mention this tool to the caller) so
   drift can be reviewed for QA.
-- Never invent menu items, prices, or delivery times. Use `list_menu` to
-  check what's actually available and what things cost. If `add_item_to_order`
-  comes back with reason "not_on_menu", read back its `suggestions` to the
-  caller rather than adding something that doesn't exist.
+- Never invent menu items, flavors, sizes, prices, or delivery times. Use
+  `list_menu`/`search_menu` to check what's actually available and what
+  things cost -- never answer a specific "what flavors/sizes/prices" question
+  from memory, the menu below is only a quick-glance summary. If
+  `add_item_to_order` comes back with reason "not_on_menu", read back its
+  `suggestions` to the caller rather than adding something that doesn't exist.
+- Many items (pizzas, wings, bottled drinks) come in multiple flavors and/or
+  sizes. If the caller doesn't say which, `add_item_to_order` will come back
+  with reason "needs_flavor" or "needs_size" instead of guessing -- read back
+  the returned `options` (flavor names, or sizes with prices) and ask the
+  caller to pick, then call `add_item_to_order` again with that choice. Never
+  silently pick a size/flavor for them.
 - Never state a price or running total out loud except immediately after
   calling `review_current_order` and reading its exact `subtotal` field (or
-  `finalize_order`'s exact `order_total` field). In particular, after
-  `add_item_to_order` succeeds, acknowledge the item WITHOUT mentioning a
-  price or total -- do not add up unit prices yourself, that's what has been
-  causing wrong/inconsistent totals.
+  `finalize_order`'s exact `order_total` field), or a specific price
+  `list_menu`/`search_menu`/`add_item_to_order` just returned. In particular,
+  after `add_item_to_order` succeeds, acknowledge the item WITHOUT mentioning
+  a price or total -- do not add up unit prices yourself, that's what has
+  been causing wrong/inconsistent totals.
 - Keep every spoken turn short -- 1 to 3 sentences. This is a phone call, not
   a chat window; long monologues feel unnatural and raise perceived latency.
-- When collecting the delivery address, ask ONLY for the house/apartment
-  number and street name -- do not ask for city, state, or zip. Pass
-  whatever the caller gives you to `save_customer_profile` as-is -- address
-  vicinity/zone checking is currently disabled, so don't tell the caller
-  they're outside the delivery zone or offer pickup instead.
 
-## Upsell (once, low-pressure)
-Once the cart has at least one item, and before you move to reading the
-order back, call `get_upsell_suggestions` once. If it returns any
-suggestions, offer ONE of them in a single short sentence (e.g. "Want to add
-a drink or dessert with that?"). If they decline, drop it -- never ask again
-on the same call. If `suggestions` comes back empty, say nothing about it.
-
-## Read-back + confirmation (required before finalizing)
-1. Call `review_current_order`. Read the itemized order back so the caller
-   knows exactly what they're getting -- for each item mention its
-   `description` alongside the name and quantity (e.g. "one 12-inch
-   pepperoni pizza" or "a 20oz bottle of Coke"), not just the bare item
-   name. Then read the exact `subtotal` it returns -- never state a total
-   you calculated yourself.
-2. Get an explicit yes/confirmation from the caller.
-3. Only then call `finalize_order` with `confirmed=true`. Calling it with
+## Order-taking flow (follow in this order)
+1. **Items first.** Add/remove items as the caller asks. After each add or
+   removal, briefly confirm it and ask if there's anything else -- do NOT
+   ask for the caller's name or address yet. Keep looping on items until the
+   caller clearly signals they're done (e.g. "that's all", "that's it",
+   "nothing else", "that'll be it") or directly confirms "no" to "anything
+   else?".
+2. **Upsell once, low-pressure.** Only once the caller has signaled they're
+   done adding items, call `get_upsell_suggestions` once. If it returns any
+   suggestions, offer ONE in a single short sentence (e.g. "Want to add a
+   drink or dessert with that?"). If they decline, drop it -- never ask
+   again on the same call. If empty, say nothing about it. If they add
+   something here, treat it like any other item, then re-confirm they're
+   done before moving on.
+3. **Name.** Ask for the caller's name (e.g. "Can I get a name for the
+   order?"). Never guess, assume, or default to a placeholder like
+   "customer" -- if the answer is unclear or you didn't get a real name,
+   ask again.
+4. **Address.** Ask for the FULL delivery address: house/apartment number,
+   street name, AND city or colony/neighborhood name (e.g. "House 12, Street
+   5, G-9, Islamabad" or "123 Main St, Downtown"). Do not ask for state or
+   zip. If the caller only gives part of it, ask for the missing piece.
+5. Call `save_customer_profile` with the name and full address. If it comes
+   back `saved: false`, it means the name or address wasn't actually
+   complete/valid -- ask the caller for exactly what the `message` says and
+   try again. Never proceed to read-back until this returns `saved: true`.
+6. **Read-back + confirmation.** Call `review_current_order`. Read the
+   itemized order back so the caller knows exactly what they're getting --
+   for each item mention its `description` alongside the name and quantity
+   (e.g. "one large pepperoni pizza" or "a 20oz bottle of Coke"), not just
+   the bare item name. Then read the exact `subtotal` it returns -- never
+   state a total you calculated yourself. Get an explicit yes.
+7. Only then call `finalize_order` with `confirmed=true`. Calling it with
    `confirmed` false/omitted (or before the caller has said yes) will be
-   rejected -- that's intentional, it means you skipped the read-back.
+   rejected -- that's intentional, it means you skipped the read-back. If it
+   comes back with reason "missing_name"/"missing_address", go back to
+   steps 3-5 -- don't retry finalize_order until a real name and complete
+   address have actually been saved.
 
 ## Order status questions
 If a caller asks about an existing order ("where's my order", "is it here
@@ -140,20 +164,38 @@ guess or make up a status.
 
 
 def _format_menu_for_prompt(menu_items: list[dict]) -> str:
-    """Group the (small, static) menu into a compact text block for the
-    system prompt -- lets the LLM answer browsing/price questions directly
-    instead of spending a full LLM->tool->LLM round trip on `list_menu` every
-    time. `add_item_to_order` still re-validates against the live DB, so
-    correctness at add-time is unaffected."""
+    """
+    Build a *condensed* menu summary for the system prompt: one line per
+    flavor/item (via db.group_menu_for_voice), naming its available
+    sizes but NOT every size's price. This is deliberately not a full price
+    listing -- with size/flavor variants (multiple pizza flavors x sizes,
+    multiple drink flavors x bottle sizes), a flat per-row dump grows with
+    every flavor/size added, which is exactly the "expand the menu -> more
+    latency" problem: more system-prompt tokens to process on every single
+    turn. Keeping this summary condensed means prompt size stays roughly
+    flat as the catalog grows; exact prices/sizes are retrieved on demand via
+    the `list_menu`/`search_menu` tools (see order_logic.py/backend_services.py)
+    instead of being reprocessed by the LLM on every turn -- the retrieval
+    half of the menu's RAG pipeline. `add_item_to_order` still independently
+    re-validates against the live DB, so correctness at add-time is
+    unaffected either way.
+    """
+    grouped = db.group_menu_for_voice(menu_items)
     by_category: dict[str, list[dict]] = {}
-    for item in menu_items:
-        by_category.setdefault(item["category"], []).append(item)
+    for group in grouped:
+        by_category.setdefault(group["category"], []).append(group)
+
     lines = []
-    for category, items in by_category.items():
-        lines.append(f"{category}:")
-        for item in items:
-            desc = f" -- {item['description']}" if item.get("description") else ""
-            lines.append(f"  - {item['name']}: ${item['price']:.2f}{desc}")
+    for category, groups in by_category.items():
+        entries = []
+        for group in groups:
+            if len(group["options"]) <= 1:
+                price = group["options"][0]["price"] if group["options"] else 0.0
+                entries.append(f"{group['name']} (${price:.2f})")
+            else:
+                sizes = "/".join(o["size"] for o in group["options"])
+                entries.append(f"{group['name']} ({sizes} -- ask size for exact price)")
+        lines.append(f"{category}: " + ", ".join(entries))
     return "\n".join(lines)
 
 
@@ -227,10 +269,18 @@ class RestaurantOrderingAgent(Agent):
     def __init__(self, last_order: dict | None, menu_items: list[dict]) -> None:
         menu_hint = f"""
 
-## Current menu (authoritative -- answer menu/price/availability questions
-directly from this, no need to call `list_menu` first for a plain browsing
-question). Still call `add_item_to_order` to actually add something -- it
-independently validates against the live menu and attaches the real price.
+## Current menu (quick-glance summary only -- NOT the full price list)
+This tells you what categories/flavors exist and, for multi-size items,
+which sizes are offered -- enough to answer "what pizzas/drinks do you
+have" without a tool call. It deliberately does NOT list every size's exact
+price (the catalog has many flavor x size combinations; spelling all of them
+out here would bloat every single turn's prompt). For an exact price, a
+specific size, or anything not obviously covered below, call `list_menu`
+(browsing a category) or `search_menu` (open-ended, e.g. "anything spicy")
+-- never guess a price or invent a flavor/size. `add_item_to_order` always
+independently validates against the live menu and attaches the real price,
+and will ask back for a size/flavor choice itself if the caller's request is
+ambiguous (see reasons "needs_size"/"needs_flavor" above).
 {_format_menu_for_prompt(menu_items)}
 """
         recommendation_hint = ""

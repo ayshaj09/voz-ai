@@ -10,7 +10,11 @@
       "PowerShell(& \".\\\\venv\\\\Scripts\\\\python.exe\" test_tools_mock.py)",
       "Bash(./venv/bin/python3 test_tools_mock.py)",
       "Bash(command -v wsl.exe wsl)",
-      "Bash(wsl.exe *)"
+      "Bash(wsl.exe *)",
+      "Bash(python -c \"import sqlite3; c=sqlite3.connect\\(':memory:'\\); c.execute\\('CREATE VIRTUAL TABLE t USING fts5\\(a\\)'\\); print\\('FTS5 OK'\\)\")",
+      "PowerShell(python -c \"import sqlite3; c=sqlite3.connect\\(':memory:'\\); c.execute\\('CREATE VIRTUAL TABLE t USING fts5\\(a\\)'\\); print\\('FTS5 OK'\\)\")",
+      "Bash(venv/bin/python3 --version)",
+      "Bash(py *)"
     ]
   }
 }

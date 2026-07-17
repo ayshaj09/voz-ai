@@ -35,24 +35,50 @@ async def add_item_to_order(
     item_name: str,
     quantity: int = 1,
     special_instructions: str = "",
+    size: str = "",
 ) -> dict:
     """
-    Add a menu item (with quantity/notes) to the in-progress cart. Validates
-    the name against the real `menu_items` table -- rejects items that
-    aren't on the menu instead of silently accepting anything the caller
-    (or the LLM) says, and attaches the real price so `finalize_order`
-    totals correctly instead of guessing.
+    Add a menu item (with quantity/notes) to the in-progress cart. Resolves
+    the name (and, for multi-size items, the size) against the real
+    `menu_items` table -- rejects items that aren't on the menu instead of
+    silently accepting anything the caller (or the LLM) says, and attaches
+    the real price so `finalize_order` totals correctly instead of guessing.
+
+    Many items (pizzas, wings, bottled drinks) come in several flavors and/or
+    sizes. If `item_name`/`size` don't pin down exactly one row,
+    `resolve_menu_item` reports that instead of picking one -- the caller
+    must be asked to choose (see reason "needs_size"/"needs_flavor" below).
     """
-    menu_item = await asyncio.to_thread(db.get_menu_item, item_name)
-    if menu_item is None:
-        suggestions = await asyncio.to_thread(db.search_menu, item_name)
+    result = await asyncio.to_thread(db.resolve_menu_item, item_name, size)
+    status = result["status"]
+
+    if status == "not_found":
         return {
             "added": False,
             "reason": "not_on_menu",
             "message": f"'{item_name}' isn't on the menu.",
-            "suggestions": [item["name"] for item in suggestions],
+            "suggestions": [item["name"] for item in result["suggestions"]],
         }
 
+    if status == "ambiguous":
+        if result["reason"] == "needs_size":
+            return {
+                "added": False,
+                "reason": "needs_size",
+                "message": f"Ask which size of {result['variant_group']} the caller wants.",
+                "options": [
+                    {"size": o["size"], "name": o["name"], "price": o["price"]}
+                    for o in result["options"]
+                ],
+            }
+        return {
+            "added": False,
+            "reason": "needs_flavor",
+            "message": "Ask which flavor the caller wants.",
+            "options": result["options"],
+        }
+
+    menu_item = result["item"]
     state.cart.append(
         OrderItem(
             name=menu_item["name"],
@@ -70,9 +96,20 @@ async def add_item_to_order(
 
 
 async def list_menu(state: CallState, category: str = "") -> dict:
-    """Return the current available menu, optionally filtered to one category."""
+    """Return the current available menu, optionally filtered to one category,
+    grouped by flavor with size/price options nested underneath (see
+    db.group_menu_for_voice) so a browsing question surfaces flavors and
+    their size choices instead of one row per size."""
     items = await asyncio.to_thread(db.get_menu, category or None)
-    return {"items": items}
+    return {"items": db.group_menu_for_voice(items)}
+
+
+async def search_menu(state: CallState, query: str) -> dict:
+    """Local keyword retrieval over the menu (see db.search_menu) -- one
+    result per flavor, for open-ended questions like "anything with olives?"
+    or "do you have wings?" instead of the agent guessing from memory."""
+    results = await asyncio.to_thread(db.search_menu, query)
+    return {"results": results}
 
 
 async def remove_item_from_order(state: CallState, item_name: str) -> dict:
@@ -152,10 +189,44 @@ async def check_delivery_zone(state: CallState, address: str) -> dict:
     }
 
 
+# Generic filler an LLM might reach for when a caller didn't clearly state a
+# name ("the customer", "guest", etc) -- reject these rather than saving a
+# fabricated name, which was silently happening before this check existed.
+_PLACEHOLDER_NAMES = {
+    "customer", "guest", "unknown", "n/a", "na", "anonymous", "test", "caller",
+    "the customer", "valued customer", "sir", "ma'am",
+}
+
+
+def _looks_like_placeholder_name(name: str) -> bool:
+    cleaned = " ".join(name.strip().lower().split())
+    return not cleaned or cleaned in _PLACEHOLDER_NAMES or len(cleaned) < 2
+
+
+def _looks_like_incomplete_address(address: str) -> bool:
+    """
+    Heuristic check that an address has *something* resembling a house/
+    apartment number, a street name, and a city/colony/neighborhood --
+    without this, a caller mumbling half an address (or the LLM padding a
+    partial one) was being accepted and saved as-is. Not a real geocoder:
+    just requires a digit (the house/apt number) plus at least 3 more words
+    (street name + city/colony), which a genuine full address always has.
+    """
+    cleaned = address.strip()
+    if not cleaned:
+        return True
+    has_number = any(ch.isdigit() for ch in cleaned)
+    word_count = len([w for w in cleaned.replace(",", " ").split() if w])
+    return not has_number or word_count < 4
+
+
 async def save_customer_profile(state: CallState, name: str, delivery_address: str) -> dict:
     """
     Save/update the caller's name + delivery address (house/apartment
-    number and street) and persist it onto `state` and SQLite.
+    number, street, and city or colony/neighborhood) and persist it onto
+    `state` and SQLite. Rejects a missing/placeholder name or an address
+    that's clearly missing a piece (see reason "invalid_name"/
+    "incomplete_address") instead of saving something fabricated or partial.
 
     NOTE: geofencing/vicinity checking is DISABLED for now -- both the
     Shapely polygon check AND the Nominatim geocode network call are
@@ -168,6 +239,22 @@ async def save_customer_profile(state: CallState, name: str, delivery_address: s
     uncomment the geocode + is_within_delivery_zone lines below and wire up
     a real DELIVERY_ZONE_POLYGON for your restaurant's actual location.
     """
+    if _looks_like_placeholder_name(name):
+        return {
+            "saved": False,
+            "reason": "invalid_name",
+            "message": "That isn't a real name -- ask the caller for their name again.",
+        }
+    if _looks_like_incomplete_address(delivery_address):
+        return {
+            "saved": False,
+            "reason": "incomplete_address",
+            "message": (
+                "That address looks incomplete -- ask the caller for the house/"
+                "apartment number, street name, AND city or colony/neighborhood."
+            ),
+        }
+
     # geo = db.geocode_address(delivery_address)
     # in_zone = db.is_within_delivery_zone(geo["latitude"], geo["longitude"]) if geo else True
     # lat = geo["latitude"] if geo else None
@@ -218,7 +305,13 @@ async def finalize_order(state: CallState, confirmed: bool = False) -> dict:
         }
     if not state.cart:
         return {"placed": False, "reason": "empty_cart"}
-    if not state.delivery_address:
+    # Belt-and-suspenders behind save_customer_profile's own validation --
+    # a real name/address must have been saved via that tool, not left blank
+    # or a placeholder (this is what let a call finalize with a made-up name
+    # before this check existed).
+    if not state.customer_name or _looks_like_placeholder_name(state.customer_name):
+        return {"placed": False, "reason": "missing_name"}
+    if not state.delivery_address or _looks_like_incomplete_address(state.delivery_address):
         return {"placed": False, "reason": "missing_address"}
     # Vicinity/geofencing check is disabled for now (see save_customer_profile) --
     # is_in_delivery_zone is always True, so this never blocks. Left here,

@@ -70,12 +70,14 @@ CREATE TABLE IF NOT EXISTS order_history (
 CREATE INDEX IF NOT EXISTS idx_order_history_phone ON order_history (phone_number);
 
 CREATE TABLE IF NOT EXISTS menu_items (
-    item_id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    name         TEXT NOT NULL UNIQUE,
-    category     TEXT NOT NULL,
-    price        REAL NOT NULL,
-    description  TEXT NOT NULL DEFAULT '',
-    is_available INTEGER NOT NULL DEFAULT 1
+    item_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    name           TEXT NOT NULL UNIQUE,
+    category       TEXT NOT NULL,
+    price          REAL NOT NULL,
+    description    TEXT NOT NULL DEFAULT '',
+    is_available   INTEGER NOT NULL DEFAULT 1,
+    variant_group  TEXT NOT NULL DEFAULT '',  -- e.g. "Pepperoni Pizza", "Sprite" -- groups size options of the same flavor
+    size           TEXT NOT NULL DEFAULT ''   -- e.g. "Small"/"Medium"/"Large", "20oz Bottle" -- blank for single-size items
 );
 """
 
@@ -94,6 +96,7 @@ def get_conn():
 
 
 def init_db() -> None:
+    needs_variant_migration = False
     with get_conn() as conn:
         conn.executescript(SCHEMA)
         # CREATE TABLE IF NOT EXISTS won't retrofit columns onto a
@@ -106,6 +109,29 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE order_history ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP"
             )
+
+        menu_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(menu_items)")
+        }
+        needs_variant_migration = "variant_group" not in menu_cols
+        if needs_variant_migration:
+            conn.execute(
+                "ALTER TABLE menu_items ADD COLUMN variant_group TEXT NOT NULL DEFAULT ''"
+            )
+            conn.execute(
+                "ALTER TABLE menu_items ADD COLUMN size TEXT NOT NULL DEFAULT ''"
+            )
+
+    if needs_variant_migration:
+        # Pre-existing installs had a flat, single-size menu -- the old rows
+        # have no variant_group/size data to backfill, so replace them with
+        # the expanded, size/flavor-aware default menu below instead of
+        # leaving orphaned blank-variant rows around forever. Only menu_items
+        # is touched here; customers/order_history are left alone.
+        with _write_lock, get_conn() as conn:
+            conn.execute("DELETE FROM menu_items")
+        logger.info("Migrated menu_items to variant-aware schema; reseeding menu.")
+
     seed_default_menu()
     logger.info("SQLite schema ready at %s", DB_PATH)
 
@@ -306,20 +332,87 @@ def get_favorite_item(phone_number: str) -> Optional[dict]:
 # ---------------------------------------------------------------------------
 # Menu (testing/demo data) -- lets the agent validate item names and price
 # orders against something real instead of inventing prices.
+#
+# Pizzas, wings, and bottled drinks are modeled as *variants*: several rows
+# sharing one `variant_group` (the flavor, e.g. "Pepperoni Pizza") with a
+# distinct `size` each (e.g. "Small"/"Medium"/"Large"). `name` stays the full,
+# unambiguous display name ("Large Pepperoni Pizza") so exact matches and
+# order-history text still work the same as a flat menu; `variant_group`/
+# `size` are what let resolve_menu_item() notice "pepperoni pizza" (no size
+# given) is ambiguous and ask the caller to pick one instead of guessing.
+# Items with no size options (Bottled Water, Garlic Bread, ...) just leave
+# `variant_group`/`size` blank.
 # ---------------------------------------------------------------------------
-_DEFAULT_MENU = [
-    # (name, category, price, description)
-    ("Large Pepperoni Pizza", "Pizza", 14.99, "12-inch, mozzarella, pepperoni"),
-    ("Veggie Supreme Pizza", "Pizza", 15.99, "Peppers, onions, mushrooms, black olives"),
-    ("Margherita Pizza", "Pizza", 13.49, "Fresh mozzarella, basil, San Marzano tomato"),
-    ("Garlic Bread", "Sides", 5.99, "Toasted with garlic butter and herbs"),
-    ("Caesar Salad", "Sides", 7.49, "Romaine, parmesan, croutons, Caesar dressing"),
-    ("Buffalo Wings (8pc)", "Sides", 9.99, "Choice of mild, hot, or BBQ sauce"),
-    ("Coke", "Drinks", 2.49, "20oz bottle"),
-    ("Sprite", "Drinks", 2.49, "20oz bottle"),
-    ("Bottled Water", "Drinks", 1.99, ""),
-    ("Chocolate Chip Cookie", "Desserts", 3.49, "Baked in-house"),
+_PIZZA_SIZES = [("Small", 0.0), ("Medium", 2.0), ("Large", 4.0)]
+_PIZZA_FLAVORS = [
+    ("Pepperoni Pizza", 10.99, "Mozzarella, pepperoni"),
+    ("Veggie Supreme Pizza", 11.99, "Peppers, onions, mushrooms, black olives"),
+    ("Margherita Pizza", 9.99, "Fresh mozzarella, basil, San Marzano tomato"),
+    ("BBQ Chicken Pizza", 11.49, "Grilled chicken, red onion, BBQ sauce drizzle"),
+    ("Hawaiian Pizza", 10.49, "Ham, pineapple, mozzarella"),
+    ("Four Cheese Pizza", 10.99, "Mozzarella, parmesan, provolone, ricotta"),
 ]
+
+_DRINK_SIZES = [("12oz Can", 0.0), ("20oz Bottle", 0.5), ("2-Liter Bottle", 2.0)]
+_DRINK_FLAVORS = [
+    ("Coke", 1.99, ""),
+    ("Diet Coke", 1.99, ""),
+    ("Sprite", 1.99, ""),
+]
+
+
+def _build_default_menu() -> list[tuple[str, str, float, str, str, str]]:
+    """(name, category, price, description, variant_group, size)"""
+    menu: list[tuple[str, str, float, str, str, str]] = []
+
+    for flavor, base_price, description in _PIZZA_FLAVORS:
+        for size, upcharge in _PIZZA_SIZES:
+            menu.append(
+                (
+                    f"{size} {flavor}",
+                    "Pizza",
+                    round(base_price + upcharge, 2),
+                    description,
+                    flavor,
+                    size,
+                )
+            )
+
+    for flavor, base_price, description in _DRINK_FLAVORS:
+        for size, upcharge in _DRINK_SIZES:
+            menu.append(
+                (
+                    f"{flavor} - {size}",
+                    "Drinks",
+                    round(base_price + upcharge, 2),
+                    description,
+                    flavor,
+                    size,
+                )
+            )
+    menu.append(("Bottled Water", "Drinks", 1.99, "", "", ""))
+
+    menu.append(("Garlic Bread", "Sides", 5.99, "Toasted with garlic butter and herbs", "", ""))
+    menu.append(("Caesar Salad", "Sides", 7.49, "Romaine, parmesan, croutons, Caesar dressing", "", ""))
+    for size, price in (("8-Piece", 9.99), ("16-Piece", 17.99)):
+        menu.append(
+            (
+                f"Buffalo Wings ({size})",
+                "Sides",
+                price,
+                "Choice of mild, hot, or BBQ sauce",
+                "Buffalo Wings",
+                size,
+            )
+        )
+
+    menu.append(("Chocolate Chip Cookie", "Desserts", 3.49, "Baked in-house", "", ""))
+    menu.append(("Brownie", "Desserts", 4.49, "Fudgy, topped with chocolate chips", "", ""))
+
+    return menu
+
+
+_DEFAULT_MENU = _build_default_menu()
 
 
 def seed_default_menu() -> None:
@@ -330,7 +423,9 @@ def seed_default_menu() -> None:
         if existing > 0:
             return
         conn.executemany(
-            "INSERT INTO menu_items (name, category, price, description) VALUES (?, ?, ?, ?)",
+            """INSERT INTO menu_items
+               (name, category, price, description, variant_group, size)
+               VALUES (?, ?, ?, ?, ?, ?)""",
             _DEFAULT_MENU,
         )
     logger.info("Seeded default menu with %d items", len(_DEFAULT_MENU))
@@ -377,7 +472,23 @@ def get_menu_item(name: str) -> Optional[dict]:
 
 
 def search_menu(query: str, limit: int = 5) -> list[dict]:
-    """Fuzzy word-overlap search, used to suggest alternatives for an unrecognized item."""
+    """
+    Lightweight local retrieval over the menu: scores every available item by
+    token overlap against name/variant_group (weighted highest), then
+    category/description, and returns the top matches -- one row per flavor
+    (variant_group) so a vague query like "pizza" doesn't return the same
+    flavor 3 times over (once per size).
+
+    This is the full retrieval step of the menu's RAG pipeline: as the menu
+    grows (more flavors/sizes), the system prompt only ever carries a
+    condensed summary (see main.py's _format_menu_for_prompt) -- the agent
+    calls this (via the `search_menu` tool) or `list_menu` to pull back just
+    the specific items relevant to what the caller asked, instead of the
+    whole catalog being reprocessed by the LLM on every turn. Deliberately a
+    local lexical scorer rather than an embedding model: embeddings would add
+    a network/model round trip to every menu question, which is the exact
+    latency this whole pipeline exists to avoid.
+    """
     tokens = [t for t in query.strip().lower().split() if t]
     if not tokens:
         return []
@@ -385,12 +496,210 @@ def search_menu(query: str, limit: int = 5) -> list[dict]:
         rows = conn.execute("SELECT * FROM menu_items WHERE is_available = 1").fetchall()
     scored = []
     for row in rows:
-        row_name = row["name"].lower()
-        score = sum(1 for t in tokens if t in row_name)
+        weighted_fields = (
+            (row["name"].lower(), 3),
+            ((row["variant_group"] or "").lower(), 3),
+            (row["category"].lower(), 1),
+            (row["description"].lower(), 1),
+        )
+        score = sum(weight for text, weight in weighted_fields for t in tokens if t in text)
         if score > 0:
             scored.append((score, dict(row)))
     scored.sort(key=lambda pair: -pair[0])
-    return [item for _, item in scored[:limit]]
+
+    deduped: list[dict] = []
+    seen_groups: set[str] = set()
+    for _score, item in scored:
+        key = item["variant_group"] or item["name"]
+        if key in seen_groups:
+            continue
+        seen_groups.add(key)
+        deduped.append(item)
+        if len(deduped) >= limit:
+            break
+    return deduped
+
+
+def _summarize_variant_groups(rows: list[dict]) -> list[dict]:
+    """Collapse a list of menu rows into one summary entry per flavor/variant
+    group (category, available sizes, price range) -- used when a query is
+    too vague to pick a single flavor (e.g. bare "pizza")."""
+    groups: dict[str, list[dict]] = {}
+    order: list[str] = []
+    for row in rows:
+        key = row["variant_group"] or row["name"]
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(row)
+    summary = []
+    for key in order:
+        items = groups[key]
+        prices = [i["price"] for i in items]
+        summary.append(
+            {
+                "variant_group": key,
+                "category": items[0]["category"],
+                "sizes": sorted({i["size"] for i in items if i["size"]}),
+                "price_range": [min(prices), max(prices)],
+            }
+        )
+    return summary
+
+
+def resolve_menu_item(query: str, size: str = "") -> dict:
+    """
+    Resolve a caller's spoken item request to exactly one menu row -- or, if
+    the request is ambiguous, report *why* instead of guessing:
+
+      {"status": "found", "item": {...}}
+      {"status": "ambiguous", "reason": "needs_size", "variant_group": "Pepperoni Pizza",
+       "options": [<row>, ...]}                          -- e.g. "pepperoni pizza" alone
+      {"status": "ambiguous", "reason": "needs_flavor",
+       "options": [<variant-group summary>, ...]}         -- e.g. bare "pizza"
+      {"status": "not_found", "suggestions": [<row>, ...]}
+
+    This is what makes multi-size/multi-flavor items ("which size Sprite?",
+    "which pizza?") a real disambiguation step instead of silently defaulting
+    to the first row that matches -- the caller decides, not a guess.
+    """
+    target = query.strip().lower()
+    if not target:
+        return {"status": "not_found", "suggestions": []}
+
+    with get_conn() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM menu_items WHERE is_available = 1"
+        ).fetchall()]
+
+    # 1. Exact full-name match covers the caller (or agent) already saying
+    #    both flavor and size, e.g. "large pepperoni pizza", "sprite - 20oz
+    #    bottle", or a single-size item like "bottled water".
+    for row in rows:
+        if row["name"].lower() == target:
+            return {"status": "found", "item": row}
+
+    size_hint = size.strip().lower()
+
+    def _narrow_by_size(candidates: list[dict]) -> list[dict]:
+        """Filter candidates down using an explicit `size` arg, or -- failing
+        that -- any size-describing word the caller already said inside
+        item_name itself (e.g. "sprite bottle" narrows out the can and the
+        2-liter down to just the bottle... and further down to exactly one
+        if only one remaining size shares that word). Returns whatever
+        subset matched (which may still be >1, i.e. still ambiguous but with
+        fewer, more relevant options) -- empty if nothing matched at all."""
+        if size_hint:
+            return [c for c in candidates if size_hint in c["size"].lower()]
+        target_words = set(target.replace("-", " ").split())
+        return [
+            c for c in candidates
+            if c["size"] and set(c["size"].lower().replace("-", " ").split()) & target_words
+        ]
+
+    # 2. Match by variant_group (flavor). An exact word-set match (e.g.
+    #    "coke" == {"coke"}) takes priority over loose substring matching --
+    #    without this, a plain substring check would make "coke" match BOTH
+    #    "Coke" and "Diet Coke" (since "coke" is a substring of "diet coke"),
+    #    forcing an unwanted flavor question every time someone orders a
+    #    plain Coke. Only fall back to forgiving substring matching (for
+    #    partial flavor names, e.g. "pepperoni" -> "Pepperoni Pizza") when no
+    #    variant_group's words match the query exactly.
+    target_words = set(target.split())
+    distinct_variant_groups = {row["variant_group"] for row in rows if row["variant_group"]}
+    exact_group = next(
+        (g for g in distinct_variant_groups if set(g.lower().split()) == target_words),
+        None,
+    )
+    if exact_group is not None:
+        group_matches = [row for row in rows if row["variant_group"] == exact_group]
+    else:
+        group_matches = [
+            row for row in rows
+            if row["variant_group"]
+            and (row["variant_group"].lower() in target or target in row["variant_group"].lower())
+        ]
+    if group_matches:
+        distinct_groups = {r["variant_group"] for r in group_matches}
+        if len(distinct_groups) == 1:
+            if len(group_matches) == 1:
+                return {"status": "found", "item": group_matches[0]}
+            narrowed = _narrow_by_size(group_matches)
+            if len(narrowed) == 1:
+                return {"status": "found", "item": narrowed[0]}
+            return {
+                "status": "ambiguous",
+                "reason": "needs_size",
+                "variant_group": group_matches[0]["variant_group"],
+                "options": narrowed or group_matches,
+            }
+        # Matched several different flavors (e.g. bare "pizza") -- too vague,
+        # ask which flavor instead of picking one.
+        return {
+            "status": "ambiguous",
+            "reason": "needs_flavor",
+            "options": _summarize_variant_groups(group_matches),
+        }
+
+    # 3. Fallback: forgiving substring match against the plain item name --
+    #    covers single-size items (Garlic Bread, Bottled Water) and anything
+    #    whose variant_group didn't happen to match above.
+    name_matches = [
+        row for row in rows
+        if target in row["name"].lower() or row["name"].lower() in target
+    ]
+    if len(name_matches) == 1:
+        return {"status": "found", "item": name_matches[0]}
+    if len(name_matches) > 1:
+        distinct_groups = {m["variant_group"] or m["name"] for m in name_matches}
+        if len(distinct_groups) == 1:
+            narrowed = _narrow_by_size(name_matches)
+            if len(narrowed) == 1:
+                return {"status": "found", "item": narrowed[0]}
+            return {
+                "status": "ambiguous",
+                "reason": "needs_size",
+                "variant_group": next(iter(distinct_groups)),
+                "options": narrowed or name_matches,
+            }
+        return {
+            "status": "ambiguous",
+            "reason": "needs_flavor",
+            "options": _summarize_variant_groups(name_matches),
+        }
+
+    # 4. Nothing matched at all -- suggest close alternatives.
+    return {"status": "not_found", "suggestions": search_menu(query)}
+
+
+def group_menu_for_voice(items: list[dict]) -> list[dict]:
+    """
+    Reshape a flat list of menu rows (as returned by get_menu) into one entry
+    per flavor/item with its size options nested underneath, e.g.:
+
+        {"name": "Pepperoni Pizza", "category": "Pizza", "description": "...",
+         "options": [{"size": "Small", "full_name": "Small Pepperoni Pizza", "price": 10.99}, ...]}
+
+    Used for tool responses the agent reads back to the caller (list_menu) so
+    a "what pizzas do you have" question surfaces flavors with their size/
+    price choices instead of 18 near-duplicate size rows.
+    """
+    groups: dict[tuple[str, str], dict] = {}
+    order: list[tuple[str, str]] = []
+    for item in items:
+        key = (item["category"], item["variant_group"] or item["name"])
+        if key not in groups:
+            groups[key] = {
+                "name": item["variant_group"] or item["name"],
+                "category": item["category"],
+                "description": item["description"],
+                "options": [],
+            }
+            order.append(key)
+        groups[key]["options"].append(
+            {"size": item["size"], "full_name": item["name"], "price": item["price"]}
+        )
+    return [groups[key] for key in order]
 
 
 # ---------------------------------------------------------------------------

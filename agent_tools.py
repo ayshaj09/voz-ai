@@ -48,10 +48,11 @@ async def get_favorite_order(context: RunContext[CallState]) -> dict:
 @function_tool
 async def list_menu(context: RunContext[CallState], category: str = "") -> dict:
     """
-    Look up the real, current menu (items, prices, descriptions). Call this
-    whenever the caller asks what's available, asks for a price, or before
-    confirming an item you're not 100% sure is on the menu -- never guess
-    or invent an item name or price.
+    Look up the real, current menu, grouped by flavor with each flavor's
+    size/price options nested underneath (e.g. Pepperoni Pizza -> Small
+    $10.99 / Medium $12.99 / Large $14.99). Call this whenever the caller
+    asks what's available in a category, or asks for a price -- never guess
+    or invent an item name, flavor, size, or price.
 
     Args:
         category: Optional filter, e.g. "Pizza", "Drinks", "Sides", "Desserts".
@@ -61,25 +62,55 @@ async def list_menu(context: RunContext[CallState], category: str = "") -> dict:
 
 
 @function_tool
+async def search_menu(context: RunContext[CallState], query: str) -> dict:
+    """
+    Search the menu for anything matching free-text, e.g. "anything with
+    olives", "do you have wings", "gluten free options". Use this for
+    open-ended browsing questions instead of `list_menu` when the caller
+    isn't naming an exact category -- never answer from memory or guess
+    what's available.
+
+    Args:
+        query: Free-text description of what the caller is asking about.
+    """
+    return await order_logic.search_menu(context.userdata, query)
+
+
+@function_tool
 async def add_item_to_order(
     context: RunContext[CallState],
     item_name: str,
     quantity: int = 1,
     special_instructions: str = "",
+    size: str = "",
 ) -> dict:
     """
-    Add a menu item to the caller's in-progress order. The name is checked
-    against the real menu -- if it's rejected with reason "not_on_menu",
-    read back the returned `suggestions` to the caller rather than adding
-    an item that doesn't exist.
+    Add a menu item to the caller's in-progress order. The name (and size,
+    for multi-size items) is checked against the real menu:
+
+    - reason "not_on_menu": read back the returned `suggestions` rather than
+      adding something that doesn't exist.
+    - reason "needs_size": the flavor exists in more than one size (e.g.
+      pizzas, wings, bottled drinks). Ask the caller which size, reading out
+      the `options` (each with its size and price), then call this again
+      with `size` set (or with the size spoken as part of `item_name`, e.g.
+      "large pepperoni pizza").
+    - reason "needs_flavor": the request matched more than one flavor (e.g.
+      caller just said "pizza"). Ask which flavor using the `options`
+      returned (each a flavor with its category and size choices), then call
+      this again with a specific flavor.
 
     Args:
-        item_name: The menu item name, e.g. "large pepperoni pizza".
+        item_name: The menu item name, e.g. "pepperoni pizza" or "large
+            pepperoni pizza" if the caller already gave a size.
         quantity: How many of this item to add. Defaults to 1.
         special_instructions: Modifications, e.g. "extra spicy, no onions".
+        size: The size the caller wants, e.g. "Large", "20oz Bottle", if
+            known. Leave blank if the caller hasn't said one yet or the item
+            has only one size.
     """
     return await order_logic.add_item_to_order(
-        context.userdata, item_name, quantity, special_instructions
+        context.userdata, item_name, quantity, special_instructions, size
     )
 
 
@@ -129,14 +160,24 @@ async def save_customer_profile(
     delivery_address: str,
 ) -> dict:
     """
-    Save the caller's name and delivery address for this order. Ask the
-    caller only for their house/apartment number and street name -- do not
-    ask for city, state, or zip. Vicinity/delivery-zone checking is
-    currently disabled, so every address is accepted as given.
+    Save the caller's name and delivery address for this order. Ask for the
+    caller's actual name (never guess or default to something like
+    "customer") and their full delivery address -- house/apartment number,
+    street name, AND city or colony/neighborhood name. Do not ask for state
+    or zip. Vicinity/delivery-zone checking is currently disabled, so a
+    complete address is accepted as given.
+
+    If this returns `saved: false`, do NOT treat the profile as saved --
+    reason "invalid_name" means ask the caller for their name again; reason
+    "incomplete_address" means the address is missing a piece (house/apt
+    number, street, or city/colony) -- ask for what's missing and call this
+    again.
 
     Args:
-        name: The customer's full name.
-        delivery_address: Free-text delivery address, e.g. "123 Main St".
+        name: The customer's actual name, as they gave it. Never invent one.
+        delivery_address: Free-text delivery address including house/apartment
+            number, street name, and city or colony/neighborhood, e.g.
+            "123 Main St, Downtown" or "House 12, Street 5, G-9 Islamabad".
     """
     async with context.with_filler("Got it, one moment.", delay=_FILLER_DELAY):
         return await order_logic.save_customer_profile(context.userdata, name, delivery_address)
@@ -146,8 +187,14 @@ async def save_customer_profile(
 async def finalize_order(context: RunContext[CallState], confirmed: bool = False) -> dict:
     """
     Confirm and place the final order once the caller has confirmed all
-    items, their name, and a deliverable address. Persists the order to
-    order_history and returns a confirmation summary (order id, total, ETA).
+    items, their real name, and a complete deliverable address. Persists the
+    order to order_history and returns a confirmation summary (order id,
+    total, ETA).
+
+    reason "missing_name"/"missing_address" means `save_customer_profile`
+    hasn't successfully saved a real name/complete address yet -- go collect
+    it (for real, not a guess) and call `save_customer_profile` before
+    retrying this.
 
     Args:
         confirmed: Only pass True after you've called `review_current_order`,
@@ -186,6 +233,7 @@ async def log_off_topic_deflection(context: RunContext[CallState], topic: str) -
 ALL_TOOLS = [
     get_favorite_order,
     list_menu,
+    search_menu,
     add_item_to_order,
     remove_item_from_order,
     review_current_order,
