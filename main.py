@@ -73,13 +73,57 @@ MIN_ENDPOINTING_DELAY = float(os.environ.get("MIN_ENDPOINTING_DELAY", "0.3"))
 MAX_ENDPOINTING_DELAY = float(os.environ.get("MAX_ENDPOINTING_DELAY", "1.2"))
 
 
-BASE_INSTRUCTIONS = f"""
+def _build_base_instructions(existing_profile: dict | None) -> str:
+    """
+    Steps 3-4 of the order-taking flow (name + address collection) change
+    depending on whether this phone number already has a saved profile --
+    a returning customer should be asked to *confirm* their name/address,
+    not asked to repeat them from scratch. Everything else in the flow is
+    identical regardless of caller history, hence this stays a function
+    (parametrized on the one thing that actually varies) rather than two
+    near-duplicate prompt constants.
+    """
+    known_name = (existing_profile or {}).get("name")
+    known_address = (existing_profile or {}).get("address")
+    has_profile = bool(known_name and known_address)
+
+    if has_profile:
+        identity_step = f"""3. **Confirm identity.** This phone number is on file for **{known_name}**.
+   Early in the call -- e.g. right after the greeting, in the same breath as
+   any last-order recall offer -- confirm you're speaking with them: "Are
+   you {known_name}?" Wait for an explicit yes/no; never just assume it's
+   them because the number matches (the phone could be shared, e.g. a
+   family member or roommate calling from it).
+   - If yes: use "{known_name}" as the name for this order. Do NOT ask for
+     their name again later in the call.
+   - If no: ask for their name normally, exactly as you would a first-time
+     caller, and treat this as a different customer for this order."""
+        address_step = f"""4. **Confirm address.** Once identity is confirmed as {known_name} (and
+   items are done), read back the address already on file and ask if it's
+   still correct rather than asking them to repeat it -- e.g. "And should I
+   still send this to {known_address}?" Wait for an explicit yes/no.
+   - If yes: use that address as-is for this order.
+   - If no, or they want a different address today: ask for the FULL new
+     delivery address (house/apartment number, street name, AND city or
+     colony/neighborhood), same as a first-time caller."""
+    else:
+        identity_step = """3. **Name.** Ask for the caller's name (e.g. "Can I get a name for the
+   order?"). Never guess, assume, or default to a placeholder like
+   "customer" -- if the answer is unclear or you didn't get a real name,
+   ask again."""
+        address_step = """4. **Address.** Ask for the FULL delivery address: house/apartment number,
+   street name, AND city or colony/neighborhood name (e.g. "House 12, Street
+   5, G-9, Islamabad" or "123 Main St, Downtown"). Do not ask for state or
+   zip. If the caller only gives part of it, ask for the missing piece."""
+
+    return f"""
 You are Ava, the AI phone-ordering assistant for {RESTAURANT_NAME}.
 
 ## Your job
-Take a food order end-to-end over the phone: build a cart, collect the
-caller's name and delivery address, read the full order back for
-confirmation, then finalize it. (Delivery-zone/vicinity checking is
+Take a food order end-to-end over the phone: build a cart, confirm the
+caller's name and delivery address (reusing what's already on file for a
+returning caller instead of re-asking from scratch), read the full order
+back for confirmation, then finalize it. (Delivery-zone/vicinity checking is
 currently disabled -- never mention it or tell a caller they're out of range.)
 
 ## Strict conversational guardrails
@@ -129,18 +173,14 @@ currently disabled -- never mention it or tell a caller they're out of range.)
    again on the same call. If empty, say nothing about it. If they add
    something here, treat it like any other item, then re-confirm they're
    done before moving on.
-3. **Name.** Ask for the caller's name (e.g. "Can I get a name for the
-   order?"). Never guess, assume, or default to a placeholder like
-   "customer" -- if the answer is unclear or you didn't get a real name,
-   ask again.
-4. **Address.** Ask for the FULL delivery address: house/apartment number,
-   street name, AND city or colony/neighborhood name (e.g. "House 12, Street
-   5, G-9, Islamabad" or "123 Main St, Downtown"). Do not ask for state or
-   zip. If the caller only gives part of it, ask for the missing piece.
-5. Call `save_customer_profile` with the name and full address. If it comes
-   back `saved: false`, it means the name or address wasn't actually
-   complete/valid -- ask the caller for exactly what the `message` says and
-   try again. Never proceed to read-back until this returns `saved: true`.
+{identity_step}
+{address_step}
+5. Call `save_customer_profile` with the name and full address (the
+   confirmed on-file values count -- pass them through even if the caller
+   didn't repeat them aloud). If it comes back `saved: false`, it means the
+   name or address wasn't actually complete/valid -- ask the caller for
+   exactly what the `message` says and try again. Never proceed to
+   read-back until this returns `saved: true`.
 6. **Read-back + confirmation.** Call `review_current_order`. Read the
    itemized order back so the caller knows exactly what they're getting --
    for each item mention its `description` alongside the name and quantity
@@ -266,7 +306,12 @@ def _extract_caller_phone(participant: rtc.RemoteParticipant, room_name: str) ->
     return str(identity)
 
 class RestaurantOrderingAgent(Agent):
-    def __init__(self, last_order: dict | None, menu_items: list[dict]) -> None:
+    def __init__(
+        self,
+        existing_profile: dict | None,
+        last_order: dict | None,
+        menu_items: list[dict],
+    ) -> None:
         menu_hint = f"""
 
 ## Current menu (quick-glance summary only -- NOT the full price list)
@@ -283,6 +328,8 @@ and will ask back for a size/flavor choice itself if the caller's request is
 ambiguous (see reasons "needs_size"/"needs_flavor" above).
 {_format_menu_for_prompt(menu_items)}
 """
+        known_name = (existing_profile or {}).get("name")
+
         recommendation_hint = ""
         item_names = ""
         if last_order:
@@ -291,7 +338,19 @@ ambiguous (see reasons "needs_size"/"needs_flavor" above).
                 for i in last_order.get("items", [])
                 if i.get("name")
             )
-        if item_names:
+        if item_names and known_name:
+            recommendation_hint = f"""
+
+## Returning-caller shortcut (recall hook)
+This caller has ordered from us before. Their most recent order was:
+{item_names}. Near the very start of the call, combine the identity
+confirmation from step 3 with this recall offer in one warm turn, e.g.
+"Welcome back -- is this {known_name}? ... Want your usual -- {item_names}
+-- again, or something different today?" Do not insist on the recall if
+they decline. If they ask what they usually get (as opposed to last time),
+use the `get_favorite_order` tool instead.
+"""
+        elif item_names:
             recommendation_hint = f"""
 
 ## Returning-caller shortcut (recall hook)
@@ -303,7 +362,9 @@ they usually get (as opposed to last time), use the `get_favorite_order`
 tool instead.
 """
         super().__init__(
-            instructions=BASE_INSTRUCTIONS + menu_hint + recommendation_hint,
+            instructions=(
+                _build_base_instructions(existing_profile) + menu_hint + recommendation_hint
+            ),
             tools=agent_tools.ALL_TOOLS,
         )
 
@@ -357,7 +418,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     await session.start(
         room=ctx.room,
-        agent=RestaurantOrderingAgent(last_order, menu_items),
+        agent=RestaurantOrderingAgent(existing_profile, last_order, menu_items),
         room_input_options=RoomInputOptions(
             noise_cancellation=noise_cancellation.BVC(),
         ),

@@ -14,7 +14,11 @@
       "Bash(python -c \"import sqlite3; c=sqlite3.connect\\(':memory:'\\); c.execute\\('CREATE VIRTUAL TABLE t USING fts5\\(a\\)'\\); print\\('FTS5 OK'\\)\")",
       "PowerShell(python -c \"import sqlite3; c=sqlite3.connect\\(':memory:'\\); c.execute\\('CREATE VIRTUAL TABLE t USING fts5\\(a\\)'\\); print\\('FTS5 OK'\\)\")",
       "Bash(venv/bin/python3 --version)",
-      "Bash(py *)"
+      "Bash(py *)",
+      "WebSearch",
+      "WebFetch(domain:futureagi.com)",
+      "WebFetch(domain:livekit.com)",
+      "Bash(timeout 8 curl -s https://api.github.com/repos/ayshaj09/voz-ai)"
     ]
   }
 }
