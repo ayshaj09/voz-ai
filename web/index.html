@@ -227,31 +227,18 @@ function upsertBubble(id, role, text, final) {
 }
 
 // ---- Connect / call -------------------------------------------------------
-// Persist one caller id per browser (localStorage) so repeat test calls from
-// this browser reuse the same LiveKit identity -- that's what lets Ava's
-// recall/"want your usual again?" hook recognize a returning tester. Without
-// this, every call got a brand-new random identity and looked like a
-// first-time caller no matter how many times you called back.
-function getOrCreateCallerId() {
-  let id = localStorage.getItem("ava_caller_id");
-  if (!id) {
-    id = "caller-" + Math.random().toString(36).slice(2, 10);
-    localStorage.setItem("ava_caller_id", id);
-  }
-  return id;
-}
-
-// If a phone number is typed in, it's used as the caller identity instead of
-// the random per-browser one -- that's what makes db.get_customer_profile /
-// get_favorite_item in main.py look up (and Ava recommend) a specific past
-// customer on demand, rather than whatever this browser last called as.
+// Blank phone field = a brand-new random identity every call, so Ava treats
+// you as a first-time caller unless you deliberately type an id/phone number.
+// If a phone number is typed in, THAT is used as the caller identity --
+// that's what makes db.get_customer_profile / get_favorite_item in main.py
+// look up (and Ava recommend) a specific past customer on demand.
 function resolveCallerId() {
   const typed = $("phoneInput").value.trim();
   if (typed) {
     localStorage.setItem("ava_test_phone", typed);
     return typed;
   }
-  return getOrCreateCallerId();
+  return "caller-" + Math.random().toString(36).slice(2, 10);
 }
 
 async function startCall() {
@@ -322,7 +309,7 @@ async function endCall(remote) {
 
 $("micBtn").addEventListener("click", () => (room ? endCall(false) : startCall()));
 const savedPhone = localStorage.getItem("ava_test_phone");
-if (savedPhone) $("phoneInput").value = savedPhone;
+if (savedPhone) $("phoneInput").placeholder = "e.g. " + savedPhone + " (last used)";
 loadMenu();
 
 // Pull the restaurant name from the menu server if it ever exposes it; default stays.

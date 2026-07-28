@@ -18,7 +18,10 @@
       "WebSearch",
       "WebFetch(domain:futureagi.com)",
       "WebFetch(domain:livekit.com)",
-      "Bash(timeout 8 curl -s https://api.github.com/repos/ayshaj09/voz-ai)"
+      "Bash(timeout 8 curl -s https://api.github.com/repos/ayshaj09/voz-ai)",
+      "Bash(cd \"\\\\\\\\wsl.localhost\\\\Ubuntu-22.04\\\\root\\\\vozai\")",
+      "Read(///wsl.localhost/Ubuntu-22.04/root/**)",
+      "Read(///wsl.localhost/Ubuntu-22.04/root/vozai/**)"
     ]
   }
 }
