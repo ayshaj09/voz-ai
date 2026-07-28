@@ -21,6 +21,7 @@ import threading
 from dataclasses import dataclass
 
 import numpy as np
+import torch
 from kokoro import KPipeline
 
 from livekit.agents import tts, utils
@@ -46,6 +47,15 @@ class KokoroTTS(tts.TTS):
         lang_code: str = "a",  # "a" = American English
         speed: float = 1.0,
         device: str = "cpu",
+        cpu_threads: int = 4,
+        # PyTorch defaults to os.cpu_count()//2 threads for CPU inference --
+        # fine in isolation, but this process also runs faster-whisper's
+        # CTranslate2 inference concurrently (see main.py), and it's normal
+        # for Kokoro to still be streaming a reply while the next utterance
+        # is already being transcribed (allow_interruptions=True). Two
+        # uncoordinated all-the-cores thread pools fighting each other is a
+        # common source of multi-second stalls despite a tiny, fast model.
+        # No effect when device != "cpu".
     ) -> None:
         super().__init__(
             capabilities=tts.TTSCapabilities(streaming=False),
@@ -53,9 +63,11 @@ class KokoroTTS(tts.TTS):
             num_channels=1,
         )
         self._opts = _KokoroOptions(voice=voice, lang_code=lang_code, speed=speed)
+        if device == "cpu":
+            torch.set_num_threads(cpu_threads)
         logger.info(
-            "Loading Kokoro-82M pipeline (lang_code=%s, device=%s) ...",
-            lang_code, device,
+            "Loading Kokoro-82M pipeline (lang_code=%s, device=%s, cpu_threads=%s) ...",
+            lang_code, device, cpu_threads,
         )
         # Loaded once per worker process (via prewarm_fnc in main.py).
         #

@@ -184,10 +184,22 @@ function toast(msg) {
   setTimeout(() => (t.style.display = "none"), 6000);
 }
 
+// ---- Restaurant (multi-tenant) ---------------------------------------------
+// Optional ?restaurant_id=<mongo id> URL param to test against a specific
+// restaurant instead of the server's DEFAULT_RESTAURANT_ID -- e.g.
+// http://localhost:8000/?restaurant_id=<id>. No picker UI: this is a dev
+// tool standing in for a real SIP/Twilio call, where the restaurant is
+// determined by which number was dialed, not chosen in a browser.
+function restaurantIdParam() {
+  const id = new URLSearchParams(location.search).get("restaurant_id");
+  return id ? `restaurant_id=${encodeURIComponent(id)}` : "";
+}
+
 // ---- Menu -----------------------------------------------------------------
 async function loadMenu() {
   try {
-    const res = await apiFetch("/api/menu");
+    const qs = restaurantIdParam();
+    const res = await apiFetch("/api/menu" + (qs ? `?${qs}` : ""));
     if (!res.ok) throw new Error("HTTP " + res.status);
     const { categories } = await res.json();
     const el = $("menu"); el.innerHTML = "";
@@ -247,7 +259,11 @@ async function startCall() {
   setStatus("connecting", "Connecting…");
   try {
     const callerId = encodeURIComponent(resolveCallerId());
-    const res = await apiFetch(`/api/connect?caller_id=${callerId}`, { method: "POST" });
+    const extra = restaurantIdParam();
+    const res = await apiFetch(
+      `/api/connect?caller_id=${callerId}${extra ? `&${extra}` : ""}`,
+      { method: "POST" }
+    );
     if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
     const { url, token, identity } = await res.json();
     localIdentity = identity;

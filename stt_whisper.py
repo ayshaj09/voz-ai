@@ -54,6 +54,13 @@ class FasterWhisperSTT(stt.STT):
         language: str = "en",
         beam_size: int = 1,
         vad_filter: bool = False,  # upstream Silero VAD already gates speech vs. silence
+        cpu_threads: int = 4,
+        # CTranslate2 default (0) auto-detects and grabs most/all cores for
+        # intra-op parallelism -- fine in isolation, but this process also
+        # runs Kokoro's PyTorch inference concurrently (see main.py), and two
+        # uncoordinated all-the-cores thread pools fighting each other is a
+        # common source of multi-second stalls despite a small, fast model.
+        # No effect when device="cuda" (CTranslate2 ignores it on GPU).
     ) -> None:
         super().__init__(
             capabilities=stt.STTCapabilities(streaming=False, interim_results=False)
@@ -67,12 +74,17 @@ class FasterWhisperSTT(stt.STT):
             vad_filter=vad_filter,
         )
         logger.info(
-            "Loading faster-whisper model=%s device=%s compute_type=%s ...",
-            model_size, device, compute_type,
+            "Loading faster-whisper model=%s device=%s compute_type=%s cpu_threads=%s ...",
+            model_size, device, compute_type, cpu_threads,
         )
         # Loaded once per worker process (called from prewarm_fnc in main.py),
         # not once per call -- this is a multi-hundred-MB to multi-GB model.
-        self._model = WhisperModel(model_size, device=device, compute_type=compute_type)
+        self._model = WhisperModel(
+            model_size,
+            device=device,
+            compute_type=compute_type,
+            cpu_threads=cpu_threads if device == "cpu" else 0,
+        )
         logger.info("faster-whisper model loaded and resident in memory.")
 
     @property

@@ -4,13 +4,27 @@ web_server.py
 A tiny local web app so you can *talk to Ava from the browser* instead of the
 terminal `console` mode.
 
-It does three things:
+It does two things:
   1. Serves web/index.html (the LiveKit voice client).
-  2. GET  /api/menu     -> the live menu straight out of the SQLite backend.
+  2. GET  /api/menu     -> this restaurant's live menu, from the vozai app
+                           Node/Express + MongoDB backend (voz_api_client.py).
   3. POST /api/connect  -> mints a short-lived LiveKit access token for the
                            browser AND dispatches the restaurant-ordering agent
                            into a fresh room, so the moment the browser joins,
                            Ava is already there.
+
+Both endpoints take an optional `restaurant_id` (query param on /api/menu,
+body/query field on /api/connect), falling back to DEFAULT_RESTAURANT_ID when
+omitted -- see web/index.html's `?restaurant_id=` URL param passthrough for
+how to point a test call at a specific (non-default) restaurant. /api/connect
+passes it through as LiveKit agent-dispatch metadata, which main.py's
+entrypoint() reads back to scope every menu/customer/order call.
+
+Note: the dev-only "kitchen board" (/api/kitchen/orders, web/kitchen.html)
+that used to read the old local SQLite DB has been retired -- restaurant
+staff now use the real admin dashboard's Orders/Kitchen page (vozai app's
+React frontend), which is tenant-scoped and shows the same MongoDB data this
+agent now writes to.
 
 How it fits together
 --------------------
@@ -24,6 +38,7 @@ new room, which is exactly how a real SIP call would reach it.
 """
 from __future__ import annotations
 
+import json
 import os
 import secrets
 
@@ -36,7 +51,7 @@ from pydantic import BaseModel
 
 from livekit import api
 
-import backend_services as db
+import voz_api_client
 
 load_dotenv()
 
@@ -47,6 +62,7 @@ AGENT_NAME = os.environ.get("AGENT_NAME", "restaurant-ordering-agent")
 LIVEKIT_URL = os.environ.get("LIVEKIT_URL", "")
 LIVEKIT_API_KEY = os.environ.get("LIVEKIT_API_KEY", "")
 LIVEKIT_API_SECRET = os.environ.get("LIVEKIT_API_SECRET", "")
+DEFAULT_RESTAURANT_ID = os.environ.get("DEFAULT_RESTAURANT_ID", "")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(HERE, "web")
@@ -63,9 +79,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Make sure the DB (and its seeded menu) exists even if the agent worker
-# hasn't booted yet, so /api/menu works standalone.
-db.init_db()
+
+def _resolve_restaurant_id(restaurant_id: str | None) -> str:
+    resolved = restaurant_id or DEFAULT_RESTAURANT_ID
+    if not resolved:
+        raise HTTPException(
+            status_code=400,
+            detail="No restaurant_id given and DEFAULT_RESTAURANT_ID is not set in .env.",
+        )
+    return resolved
 
 
 class ConnectResponse(BaseModel):
@@ -76,22 +98,18 @@ class ConnectResponse(BaseModel):
 
 
 @app.get("/api/menu")
-def menu() -> JSONResponse:
-    """The real menu, grouped by category, for the browser to render."""
-    items = db.get_menu()
+async def menu(restaurant_id: str | None = None) -> JSONResponse:
+    """This restaurant's live menu, grouped by category, for the browser to render."""
+    resolved_id = _resolve_restaurant_id(restaurant_id)
+    items = await voz_api_client.get_menu(resolved_id)
     grouped: dict[str, list[dict]] = {}
     for it in items:
         grouped.setdefault(it["category"], []).append(it)
-    # Preserve a sensible category order.
-    order = ["Pizza", "Sides", "Drinks", "Desserts"]
-    ordered = {c: grouped[c] for c in order if c in grouped}
-    for c, v in grouped.items():
-        ordered.setdefault(c, v)
-    return JSONResponse({"categories": ordered})
+    return JSONResponse({"categories": grouped})
 
 
 @app.post("/api/connect", response_model=ConnectResponse)
-async def connect(caller_id: str | None = None) -> ConnectResponse:
+async def connect(caller_id: str | None = None, restaurant_id: str | None = None) -> ConnectResponse:
     """
     Mint a browser token for a brand-new room and dispatch Ava into it.
 
@@ -103,6 +121,12 @@ async def connect(caller_id: str | None = None) -> ConnectResponse:
     this, each session minted a brand-new random identity and every browser
     test looked like a first-time caller, no matter how many times you
     called back.
+
+    `restaurant_id`: which tenant this simulated call is for -- falls back to
+    DEFAULT_RESTAURANT_ID when omitted. Passed to the dispatched agent job as
+    metadata (see main.py's entrypoint()), the same mechanism a real
+    SIP/Twilio dispatch would use to tell the agent which restaurant a call
+    belongs to.
     """
     if not (LIVEKIT_URL and LIVEKIT_API_KEY and LIVEKIT_API_SECRET):
         raise HTTPException(
@@ -110,6 +134,7 @@ async def connect(caller_id: str | None = None) -> ConnectResponse:
             detail="LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET are not "
             "set in .env — needed for the browser client.",
         )
+    resolved_id = _resolve_restaurant_id(restaurant_id)
 
     suffix = secrets.token_hex(3)
     room_name = f"web-call-{suffix}"
@@ -121,7 +146,11 @@ async def connect(caller_id: str | None = None) -> ConnectResponse:
     )
     try:
         await lkapi.agent_dispatch.create_dispatch(
-            api.CreateAgentDispatchRequest(agent_name=AGENT_NAME, room=room_name)
+            api.CreateAgentDispatchRequest(
+                agent_name=AGENT_NAME,
+                room=room_name,
+                metadata=json.dumps({"restaurant_id": resolved_id}),
+            )
         )
     except Exception as exc:  # noqa: BLE001 - surface any dispatch failure to the UI
         await lkapi.aclose()
@@ -153,37 +182,9 @@ async def connect(caller_id: str | None = None) -> ConnectResponse:
     )
 
 
-class StatusUpdateRequest(BaseModel):
-    status: str
-
-
-@app.get("/api/kitchen/orders")
-def kitchen_orders() -> JSONResponse:
-    """All recent orders (any status), most recent first, for the kitchen display."""
-    return JSONResponse({"orders": db.get_active_orders(), "statuses": db.ORDER_STATUSES})
-
-
-@app.post("/api/kitchen/orders/{order_id}/status")
-def kitchen_update_status(order_id: int, body: StatusUpdateRequest) -> JSONResponse:
-    """Kitchen staff mark an order accepted / in_progress / shipped."""
-    updated = db.update_order_status(order_id, body.status)
-    if updated is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid order id {order_id} or status {body.status!r} "
-            f"(must be one of {db.ORDER_STATUSES}).",
-        )
-    return JSONResponse(updated)
-
-
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(os.path.join(WEB_DIR, "index.html"))
-
-
-@app.get("/kitchen")
-def kitchen_page() -> FileResponse:
-    return FileResponse(os.path.join(WEB_DIR, "kitchen.html"))
 
 
 # Serve any other static assets under /web (kept minimal; index.html is
@@ -199,13 +200,14 @@ if __name__ == "__main__":
 
     port = int(os.environ.get("WEB_PORT", "8000"))
     caller_url = f"http://localhost:{port}"
-    kitchen_url = f"http://localhost:{port}/kitchen"
-    print(f"\n  Ava web client:      {caller_url}")
-    print(f"  Kitchen order board: {kitchen_url}\n")
+    print(f"\n  Ava web client: {caller_url}")
+    print(
+        "  Kitchen/order board: use the real admin dashboard (vozai app) -- "
+        "the local /kitchen dev page was retired along with local SQLite.\n"
+    )
 
-    # Auto-open both tabs shortly after startup (delay gives uvicorn time to
-    # bind the port) so `python web_server.py` visibly brings up the kitchen
-    # screen too, instead of only the caller page.
-    threading.Timer(1.0, lambda: (webbrowser.open(caller_url), webbrowser.open(kitchen_url))).start()
+    # Auto-open the caller tab shortly after startup (delay gives uvicorn
+    # time to bind the port).
+    threading.Timer(1.0, lambda: webbrowser.open(caller_url)).start()
 
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")

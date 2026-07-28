@@ -4,27 +4,43 @@ order_logic.py
 Pure, framework-agnostic business logic for the restaurant ordering flow.
 Every function here takes a `CallState` directly and returns a plain dict --
 there is NO import of livekit-agents anywhere in this file. This is what
-makes it possible to unit test the entire ordering/geofencing flow (see
-test_tools_mock.py) without installing the voice stack (LiveKit, Gemini,
+makes it possible to unit test the entire ordering flow (see
+test_tools_mock.py) without installing the voice stack (LiveKit, OpenAI,
 faster-whisper, Kokoro) at all.
 
-agent_tools.py wraps each of these in a thin `@function_tool` so Gemini 3
-Flash can call them; that's the ONLY place LiveKit-specific glue lives.
+agent_tools.py wraps each of these in a thin `@function_tool` so the LLM
+can call them; that's the ONLY place LiveKit-specific glue lives.
+
+Data access goes through voz_api_client (the vozai app Node/Express +
+MongoDB backend, scoped by state.restaurant_id) instead of the old local
+SQLite backend_services.py, and through menu_logic (pure in-memory
+disambiguation over a per-call cached menu snapshot -- see
+`_ensure_menu_cached`) instead of per-tool-call SQL queries.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 
-import backend_services as db
+import menu_logic
+import voz_api_client as api
 from backend_services import CallState, OrderItem
 
 logger = logging.getLogger("order_logic")
 
 
+async def _ensure_menu_cached(state: CallState) -> list[dict]:
+    """Fetch this restaurant's menu once per call and cache it on `state` --
+    every subsequent list_menu/search_menu/add_item_to_order/
+    get_upsell_suggestions call in the same call reuses this snapshot
+    in-memory instead of an HTTP round trip per tool call."""
+    if state.menu_items is None:
+        state.menu_items = await api.get_menu(state.restaurant_id)
+    return state.menu_items
+
+
 async def get_favorite_order(state: CallState) -> dict:
     """Look up the caller's single most-frequently-ordered item."""
-    favorite = await asyncio.to_thread(db.get_favorite_item, state.caller_phone)
+    favorite = await api.get_favorite_item(state.restaurant_id, state.caller_phone)
     if not favorite:
         return {"has_history": False}
     return {"has_history": True, **favorite}
@@ -39,17 +55,18 @@ async def add_item_to_order(
 ) -> dict:
     """
     Add a menu item (with quantity/notes) to the in-progress cart. Resolves
-    the name (and, for multi-size items, the size) against the real
-    `menu_items` table -- rejects items that aren't on the menu instead of
-    silently accepting anything the caller (or the LLM) says, and attaches
-    the real price so `finalize_order` totals correctly instead of guessing.
+    the name (and, for multi-size items, the size) against the real menu --
+    rejects items that aren't on the menu instead of silently accepting
+    anything the caller (or the LLM) says, and attaches the real price so
+    `finalize_order` totals correctly instead of guessing.
 
     Many items (pizzas, wings, bottled drinks) come in several flavors and/or
     sizes. If `item_name`/`size` don't pin down exactly one row,
-    `resolve_menu_item` reports that instead of picking one -- the caller
+    resolve_menu_item reports that instead of picking one -- the caller
     must be asked to choose (see reason "needs_size"/"needs_flavor" below).
     """
-    result = await asyncio.to_thread(db.resolve_menu_item, item_name, size)
+    rows = await _ensure_menu_cached(state)
+    result = menu_logic.resolve_menu_item(rows, item_name, size)
     status = result["status"]
 
     if status == "not_found":
@@ -98,17 +115,20 @@ async def add_item_to_order(
 async def list_menu(state: CallState, category: str = "") -> dict:
     """Return the current available menu, optionally filtered to one category,
     grouped by flavor with size/price options nested underneath (see
-    db.group_menu_for_voice) so a browsing question surfaces flavors and
-    their size choices instead of one row per size."""
-    items = await asyncio.to_thread(db.get_menu, category or None)
-    return {"items": db.group_menu_for_voice(items)}
+    menu_logic.group_menu_for_voice) so a browsing question surfaces flavors
+    and their size choices instead of one row per size."""
+    rows = await _ensure_menu_cached(state)
+    filtered = menu_logic.filter_by_category(rows, category or None)
+    return {"items": menu_logic.group_menu_for_voice(filtered)}
 
 
 async def search_menu(state: CallState, query: str) -> dict:
-    """Local keyword retrieval over the menu (see db.search_menu) -- one
-    result per flavor, for open-ended questions like "anything with olives?"
-    or "do you have wings?" instead of the agent guessing from memory."""
-    results = await asyncio.to_thread(db.search_menu, query)
+    """Local keyword retrieval over the menu (see menu_logic.search_menu) --
+    one result per flavor, for open-ended questions like "anything with
+    olives?" or "do you have wings?" instead of the agent guessing from
+    memory."""
+    rows = await _ensure_menu_cached(state)
+    results = menu_logic.search_menu(rows, query)
     return {"results": results}
 
 
@@ -148,18 +168,22 @@ async def get_upsell_suggestions(state: CallState) -> dict:
     single low-pressure upsell offer before the order is read back. Returns
     an empty list if the cart already has something from both categories.
     """
-    menu_items = await asyncio.gather(
-        *(asyncio.to_thread(db.get_menu_item, item.name) for item in state.cart)
-    )
-    cart_categories = {mi["category"] for mi in menu_items if mi}
+    rows = await _ensure_menu_cached(state)
+    cart_categories = set()
+    for cart_item in state.cart:
+        mi = menu_logic.get_menu_item(rows, cart_item.name)
+        if mi:
+            cart_categories.add(mi["category"])
+
     wanted_categories = [c for c in ("Drinks", "Desserts") if c not in cart_categories]
     if not wanted_categories:
         return {"suggestions": []}
 
-    category_results = await asyncio.gather(
-        *(asyncio.to_thread(db.get_menu, category) for category in wanted_categories)
-    )
-    suggestions = [item for items in category_results for item in items]
+    suggestions = [
+        item
+        for category in wanted_categories
+        for item in menu_logic.filter_by_category(rows, category)
+    ]
     return {"suggestions": suggestions}
 
 
@@ -178,10 +202,10 @@ async def check_delivery_zone(state: CallState, address: str) -> dict:
     proper delivery-radius API) is wired up. To re-enable, uncomment the
     geocode + is_within_delivery_zone block below.
     """
-    # geo = db.geocode_address(address)
+    # geo = backend_services.geocode_address(address)
     # if geo is None:
     #     return {"resolved": False, "message": "Could not resolve that address."}
-    # in_zone = db.is_within_delivery_zone(geo["latitude"], geo["longitude"])
+    # in_zone = backend_services.is_within_delivery_zone(geo["latitude"], geo["longitude"])
     return {
         "resolved": True,
         "in_delivery_zone": True,
@@ -224,20 +248,14 @@ async def save_customer_profile(state: CallState, name: str, delivery_address: s
     """
     Save/update the caller's name + delivery address (house/apartment
     number, street, and city or colony/neighborhood) and persist it onto
-    `state` and SQLite. Rejects a missing/placeholder name or an address
-    that's clearly missing a piece (see reason "invalid_name"/
-    "incomplete_address") instead of saving something fabricated or partial.
+    `state` and MongoDB (via voz_api_client), scoped to this restaurant.
+    Rejects a missing/placeholder name or an address that's clearly missing
+    a piece (see reason "invalid_name"/"incomplete_address") instead of
+    saving something fabricated or partial.
 
-    NOTE: geofencing/vicinity checking is DISABLED for now -- both the
-    Shapely polygon check AND the Nominatim geocode network call are
-    commented out below. DELIVERY_ZONE_POLYGON in backend_services.py is
-    just a placeholder box around Austin, TX, so every real address was
-    resolving as "outside the zone", and the live network round-trip to
-    Nominatim was adding latency/failure risk mid-call (and contributing to
-    the agent looping on "I couldn't understand that"). The address is now
-    always saved as given, with no geocoding and no blocking. To re-enable,
-    uncomment the geocode + is_within_delivery_zone lines below and wire up
-    a real DELIVERY_ZONE_POLYGON for your restaurant's actual location.
+    NOTE: geofencing/vicinity checking is DISABLED for now -- see
+    check_delivery_zone's docstring for why. The address is saved as given,
+    with no geocoding and no blocking.
     """
     if _looks_like_placeholder_name(name):
         return {
@@ -255,10 +273,6 @@ async def save_customer_profile(state: CallState, name: str, delivery_address: s
             ),
         }
 
-    # geo = db.geocode_address(delivery_address)
-    # in_zone = db.is_within_delivery_zone(geo["latitude"], geo["longitude"]) if geo else True
-    # lat = geo["latitude"] if geo else None
-    # lng = geo["longitude"] if geo else None
     in_zone = True
     lat = None
     lng = None
@@ -269,9 +283,9 @@ async def save_customer_profile(state: CallState, name: str, delivery_address: s
     state.delivery_lng = lng
     state.is_in_delivery_zone = in_zone
 
-    await asyncio.to_thread(
-        db.upsert_customer,
-        phone_number=state.caller_phone,
+    await api.upsert_customer(
+        state.restaurant_id,
+        state.caller_phone,
         name=name,
         address=delivery_address,
         address_lat=lat,
@@ -293,6 +307,13 @@ async def finalize_order(state: CallState, confirmed: bool = False) -> dict:
     `confirmed` must be True -- only pass True after you have read the full
     itemized order and subtotal (from `review_current_order`) back to the
     caller out loud and they've explicitly said yes.
+
+    Persists immediately via voz_api_client.post_order (not deferred to call
+    end) so the order is durable even if the call/worker drops right after
+    this -- see voz_api_client.py's module docstring for why this means the
+    persisted CallLog's transcript ends up empty for calls that placed an
+    order (the full transcript is still captured locally, see
+    call_visualizer.py).
     """
     if not confirmed:
         return {
@@ -324,12 +345,13 @@ async def finalize_order(state: CallState, confirmed: bool = False) -> dict:
         sum(item["quantity"] * item["unit_price"] for item in items_payload), 2
     )
 
-    order_id = await asyncio.to_thread(
-        db.record_order,
-        phone_number=state.caller_phone,
-        items=items_payload,
-        order_total=order_total,
+    order_id = await api.post_order(
+        state.restaurant_id,
+        state.caller_phone,
+        items_payload,
+        order_total,
     )
+    state.order_finalized = True
     state.cart.clear()
 
     return {
@@ -342,11 +364,11 @@ async def finalize_order(state: CallState, confirmed: bool = False) -> dict:
 
 async def check_order_status(state: CallState) -> dict:
     """
-    Look up the caller's most recent order and its current kitchen status
-    (received / accepted / in_progress / shipped), so the agent can answer
-    "where's my order?" with the real status instead of guessing.
+    Look up the caller's most recent order and its current kitchen status,
+    so the agent can answer "where's my order?" with the real status instead
+    of guessing.
     """
-    order = await asyncio.to_thread(db.get_last_order, state.caller_phone)
+    order = await api.get_order_status(state.restaurant_id, state.caller_phone)
     if not order:
         return {"found": False}
     return {

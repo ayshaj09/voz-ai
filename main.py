@@ -9,7 +9,9 @@ Wires together:
   - Kokoro-82M TTS        (local, background-thread streaming synthesis)
   - OpenAI LLM            (livekit-plugins-openai, native OpenAI-style
                             function/tool calling; default model gpt-4o-mini)
-  - The local SQLite + Shapely backend (backend_services.py / agent_tools.py)
+  - The vozai app Node/Express + MongoDB backend (voz_api_client.py /
+    menu_logic.py / agent_tools.py) -- multi-tenant, scoped per call by
+    restaurant_id (see entrypoint() below for how that's obtained)
 
 Run modes (from the LiveKit Agents CLI):
     python main.py console   # local mic/speaker loopback test, no LiveKit
@@ -20,6 +22,7 @@ Run modes (from the LiveKit Agents CLI):
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -36,15 +39,19 @@ from livekit.agents import (
     WorkerOptions,
     cli,
     stt as lk_stt,
+    tts as lk_tts,
 )
 from livekit.plugins import noise_cancellation, openai, silero
 
 import agent_tools
 import backend_services as db
+import menu_logic
+import voz_api_client as api
 from call_metrics import LatencyMetricsRecorder
 from call_visualizer import CallTranscriptLogger
 from stt_whisper import FasterWhisperSTT
 from tts_kokoro import KokoroTTS
+from tts_tokenizer import ClauseTokenizer
 
 load_dotenv()
 
@@ -53,6 +60,11 @@ logger = logging.getLogger("restaurant-agent")
 
 RESTAURANT_NAME = os.environ.get("RESTAURANT_NAME", "Pat's Pizzeria")
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+# Fallback tenant when a call's dispatch metadata doesn't carry a
+# restaurant_id (e.g. today's single-restaurant web/index.html testing flow).
+# Must be a real Mongo User _id from the vozai app backend -- see README/plan
+# for how to find one (or run `npm run seed` there and look it up).
+DEFAULT_RESTAURANT_ID = os.environ.get("DEFAULT_RESTAURANT_ID", "")
 WHISPER_MODEL_SIZE = os.environ.get("WHISPER_MODEL_SIZE", "large-v3")
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "cuda")
 WHISPER_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "float16")
@@ -63,6 +75,20 @@ WHISPER_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "float16")
 WHISPER_BEAM_SIZE = int(os.environ.get("WHISPER_BEAM_SIZE", "1"))
 # Kokoro stays on CPU by default (see tts_kokoro.py for the cuDNN rationale).
 KOKORO_DEVICE = os.environ.get("KOKORO_DEVICE", "cpu")
+# On a CPU-only box (no CUDA), faster-whisper/CTranslate2 and Kokoro/PyTorch
+# each default to grabbing most or all cores for themselves (CTranslate2's
+# cpu_threads=0 means "auto", PyTorch defaults to os.cpu_count()//2). With
+# allow_interruptions=True it's normal for Kokoro to still be streaming the
+# previous turn's audio while Whisper needs to transcribe the next one --
+# two uncoordinated all-the-cores thread pools fighting each other is what
+# produces multi-second stalls that show up as STT transcription_delay *and*
+# LLM/TTS tail latency (the asyncio event loop gets starved of CPU too), even
+# though each model in isolation is fast. Capping both leaves headroom for
+# each other, the event loop, and the executor pool doing queue/HTTP work.
+# Tune based on core count and concurrent-call volume; irrelevant once
+# WHISPER_DEVICE=cuda (a GPU-bound model doesn't compete for CPU threads).
+WHISPER_CPU_THREADS = int(os.environ.get("WHISPER_CPU_THREADS", "4"))
+KOKORO_CPU_THREADS = int(os.environ.get("KOKORO_CPU_THREADS", "4"))
 # How long the agent waits after the caller stops talking before treating the
 # turn as "done" and sending it to the LLM. Lowered from 0.4/2.5 -- the 2.5s
 # ceiling meant an uncertain end-of-speech call could add up to 2.5 real
@@ -71,6 +97,11 @@ KOKORO_DEVICE = os.environ.get("KOKORO_DEVICE", "cpu")
 # number).
 MIN_ENDPOINTING_DELAY = float(os.environ.get("MIN_ENDPOINTING_DELAY", "0.3"))
 MAX_ENDPOINTING_DELAY = float(os.environ.get("MAX_ENDPOINTING_DELAY", "1.2"))
+# Minimum characters ClauseTokenizer accumulates before flushing a chunk to
+# Kokoro (see tts_tokenizer.py) -- same role as the endpointing knobs above:
+# lower cuts time-to-first-audio on long/comma-heavy sentences, higher avoids
+# choppy single-word utterances. 20 matches livekit-agents' own default.
+TTS_CLAUSE_MIN_CHARS = int(os.environ.get("TTS_CLAUSE_MIN_CHARS", "20"))
 
 
 def _build_base_instructions(existing_profile: dict | None) -> str:
@@ -206,7 +237,7 @@ guess or make up a status.
 def _format_menu_for_prompt(menu_items: list[dict]) -> str:
     """
     Build a *condensed* menu summary for the system prompt: one line per
-    flavor/item (via db.group_menu_for_voice), naming its available
+    flavor/item (via menu_logic.group_menu_for_voice), naming its available
     sizes but NOT every size's price. This is deliberately not a full price
     listing -- with size/flavor variants (multiple pizza flavors x sizes,
     multiple drink flavors x bottle sizes), a flat per-row dump grows with
@@ -214,13 +245,13 @@ def _format_menu_for_prompt(menu_items: list[dict]) -> str:
     latency" problem: more system-prompt tokens to process on every single
     turn. Keeping this summary condensed means prompt size stays roughly
     flat as the catalog grows; exact prices/sizes are retrieved on demand via
-    the `list_menu`/`search_menu` tools (see order_logic.py/backend_services.py)
+    the `list_menu`/`search_menu` tools (see order_logic.py/menu_logic.py)
     instead of being reprocessed by the LLM on every turn -- the retrieval
     half of the menu's RAG pipeline. `add_item_to_order` still independently
-    re-validates against the live DB, so correctness at add-time is
+    re-validates against the live menu, so correctness at add-time is
     unaffected either way.
     """
-    grouped = db.group_menu_for_voice(menu_items)
+    grouped = menu_logic.group_menu_for_voice(menu_items)
     by_category: dict[str, list[dict]] = {}
     for group in grouped:
         by_category.setdefault(group["category"], []).append(group)
@@ -241,13 +272,11 @@ def _format_menu_for_prompt(menu_items: list[dict]) -> str:
 
 def prewarm(proc: JobProcess) -> None:
     """
-    Loads the DB plus every heavy ML model once per worker process, cached on
+    Loads every heavy ML model once per worker process, cached on
     proc.userdata. initialize_process_timeout (see WorkerOptions below) is
     bumped to give this room to finish; entrypoint() just reads the cached
     objects back out instead of reloading them on every single call.
     """
-    db.init_db()
-
     proc.userdata["vad"] = silero.VAD.load(
         min_silence_duration=0.4,
         activation_threshold=0.5,
@@ -257,8 +286,22 @@ def prewarm(proc: JobProcess) -> None:
         device=WHISPER_DEVICE,
         compute_type=WHISPER_COMPUTE_TYPE,
         beam_size=WHISPER_BEAM_SIZE,
+        cpu_threads=WHISPER_CPU_THREADS,
     )
-    proc.userdata["kokoro_tts"] = KokoroTTS(voice="af_heart", device=KOKORO_DEVICE)
+    kokoro_tts = KokoroTTS(voice="af_heart", device=KOKORO_DEVICE, cpu_threads=KOKORO_CPU_THREADS)
+    proc.userdata["kokoro_tts"] = kokoro_tts
+    # Wrap once per worker process (not per call): StreamAdapter registers a
+    # "metrics_collected" listener on the wrapped TTS in __init__, so
+    # constructing a fresh adapter per call would leak listeners onto the
+    # shared kokoro_tts instance for the life of the worker. ClauseTokenizer
+    # (tts_tokenizer.py) also splits on commas, not just sentence-ending
+    # punctuation, so a long first clause doesn't have to wait for the whole
+    # sentence to finish streaming out of the LLM before Kokoro gets audio
+    # started.
+    proc.userdata["tts"] = lk_tts.StreamAdapter(
+        tts=kokoro_tts,
+        sentence_tokenizer=ClauseTokenizer(min_sentence_len=TTS_CLAUSE_MIN_CHARS),
+    )
 
     logger.info("Prewarm complete: DB + VAD + Whisper + Kokoro all resident in memory.")
 
@@ -376,26 +419,50 @@ tool instead.
 async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
 
+    # Which restaurant this call belongs to -- set by web_server.py's
+    # /api/connect (or, for a real SIP/Twilio trunk, whatever dispatches this
+    # job) as agent-dispatch metadata, a plain JSON string. Falls back to
+    # DEFAULT_RESTAURANT_ID so existing single-restaurant testing keeps
+    # working even when nothing sets metadata explicitly.
+    try:
+        job_metadata = json.loads(ctx.job.metadata) if ctx.job.metadata else {}
+    except json.JSONDecodeError:
+        job_metadata = {}
+    restaurant_id = job_metadata.get("restaurant_id") or DEFAULT_RESTAURANT_ID
+    if not restaurant_id:
+        raise RuntimeError(
+            "No restaurant_id in job metadata and DEFAULT_RESTAURANT_ID is not "
+            "set -- the agent doesn't know which restaurant's menu/orders to use."
+        )
+
     participant = await _wait_for_first_participant(ctx.room)
     caller_phone = _extract_caller_phone(participant, ctx.room.name)
-    logger.info("Incoming call from %s in room %s", caller_phone, ctx.room.name)
+    logger.info(
+        "Incoming call from %s in room %s for restaurant %s",
+        caller_phone, ctx.room.name, restaurant_id,
+    )
 
     # --- Recall hook ---------------------------------------------------
-    existing_profile = await asyncio.to_thread(db.get_customer_profile, caller_phone)
-    last_order = await asyncio.to_thread(db.get_last_order, caller_phone)
-    menu_items = await asyncio.to_thread(db.get_menu)
+    existing_profile = await api.get_customer_profile(restaurant_id, caller_phone)
+    last_order = await api.get_last_order(restaurant_id, caller_phone)
+    menu_items = await api.get_menu(restaurant_id)
 
     call_state = db.CallState(
         caller_phone=caller_phone,
+        restaurant_id=restaurant_id,
         customer_name=existing_profile.get("name") if existing_profile else None,
         delivery_address=existing_profile.get("address") if existing_profile else None,
+        # Already fetched above -- cache it so the first list_menu/search_menu/
+        # add_item_to_order tool call doesn't re-fetch over HTTP.
+        menu_items=menu_items,
     )
 
-    # VAD/Whisper/Kokoro were already loaded once in prewarm() -- just pull
-    # the cached instances out instead of reloading per call.
+    # VAD/Whisper/Kokoro (already wrapped with ClauseTokenizer, see prewarm())
+    # were loaded once in prewarm() -- just pull the cached instances out
+    # instead of reloading per call.
     vad = ctx.proc.userdata["vad"]
     whisper_stt = ctx.proc.userdata["whisper_stt"]
-    kokoro_tts = ctx.proc.userdata["kokoro_tts"]
+    tts = ctx.proc.userdata["tts"]
 
     session: AgentSession[db.CallState] = AgentSession[db.CallState](
         vad=vad,
@@ -405,7 +472,7 @@ async def entrypoint(ctx: JobContext) -> None:
             api_key=os.environ["OPENAI_API_KEY"],
             temperature=0.4,
         ),
-        tts=kokoro_tts,
+        tts=tts,
         userdata=call_state,
         min_endpointing_delay=MIN_ENDPOINTING_DELAY,
         max_endpointing_delay=MAX_ENDPOINTING_DELAY,

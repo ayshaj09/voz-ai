@@ -63,15 +63,34 @@ class LatencyMetricsRecorder:
         def _on_metrics(event: Any) -> None:
             m = event.metrics
             mtype = getattr(m, "type", "")
+            # llm_metrics/tts_metrics carry a `cancelled` flag for
+            # barge-in/interrupted turns -- when cancelled, ttft/ttfb is set
+            # to the sentinel -1 (see livekit.agents.metrics.base, e.g.
+            # RealtimeModelMetrics.ttft: "-1 if no audio token was sent";
+            # TTSMetrics/LLMMetrics follow the same convention). A caller
+            # interrupting the agent is a *good* outcome, not a slow one --
+            # recording -1s as a real latency sample corrupts every
+            # percentile in the window, which is what produced the
+            # impossible "last=-1.000s" reading. Skip cancelled turns
+            # entirely instead of trying to interpret their timing.
             if mtype == "llm_metrics":
+                if m.cancelled:
+                    return
                 _record_and_log("llm_ttft", m.ttft)
                 _record_and_log("llm_duration", m.duration)
             elif mtype == "stt_metrics":
                 _record_and_log("stt_duration", m.duration)
             elif mtype == "tts_metrics":
+                if m.cancelled:
+                    return
                 _record_and_log("tts_ttfb", m.ttfb)
             elif mtype == "eou_metrics":
-                _record_and_log("eou_delay", m.end_of_utterance_delay)
-                _record_and_log("transcription_delay", m.transcription_delay)
+                # Both fields are explicitly documented as "0.0 if the end of
+                # speech was not detected" -- not a real zero-latency turn,
+                # so skip rather than let a 0.0 pull percentiles down.
+                if m.end_of_utterance_delay:
+                    _record_and_log("eou_delay", m.end_of_utterance_delay)
+                if m.transcription_delay:
+                    _record_and_log("transcription_delay", m.transcription_delay)
 
         logger.info("Latency metrics recorder attached for call_id=%s", self.call_id)

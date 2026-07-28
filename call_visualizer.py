@@ -4,26 +4,41 @@ call_visualizer.py
 Live "what's actually happening on this call" view: prints the caller's
 transcribed speech, Ava's spoken replies, and every tool call (with its
 arguments and result) to the terminal as they happen -- plus writes the same
-events to a JSONL file per call so you can review a session afterwards.
+events to a JSONL file per call so you can review a session afterwards
+(kept as a cheap, always-available local debug artifact even though MongoDB
+is now the source of truth for the dashboard).
 
 Hooks onto AgentSession's real, documented events (confirmed against the
 current LiveKit Agents reference docs, not guessed):
   - user_input_transcribed   -> what faster-whisper heard
-  - conversation_item_added  -> what Gemini actually said back
+  - conversation_item_added  -> what the LLM actually said back
   - function_tools_executed  -> which @function_tool ran, with args + result
+  - close                    -> the call has ended; see _on_close below
 
-This module has no LiveKit-specific *business* logic in it -- it only
-formats and records events -- so it's easy to swap the terminal printing for
-something else later (a web dashboard, a log aggregator, etc.) without
+Call-end webhook design (see voz_api_client.py's module docstring for the
+full rationale): order_logic.finalize_order already posts the order (with an
+empty transcript) the moment it's confirmed mid-call, so it's durable even
+if the call/worker drops right after. This module's close handler only posts
+a webhook call of its own when NO order was finalized during the call
+(state.order_finalized is False) -- covering calls that never resulted in an
+order, with the full transcript attached. This avoids ever double-creating a
+CallLog for the same call.
+
+This module has no LiveKit-specific *business* logic in it beyond that
+call-end handoff -- it otherwise only formats and records events -- so it's
+easy to swap the terminal printing for something else later without
 touching main.py.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from pathlib import Path
 from typing import Any
+
+import voz_api_client as api
 
 logger = logging.getLogger("call_visualizer")
 
@@ -80,6 +95,12 @@ class CallTranscriptLogger:
         self._last_user_text: str | None = None
         self._last_agent_text: str | None = None
         self._seen_item_ids: set[str] = set()
+        # In-memory mirror of the transcript, shaped for the Node webhook's
+        # CallLog.transcript ({role, text, timestampSeconds}) -- kept
+        # separately from the JSONL write below since the two have different
+        # shapes/purposes (debug log vs. webhook payload).
+        self._call_start = time.time()
+        self._transcript_lines: list[dict] = []
 
     def _write(self, record: dict) -> None:
         record["ts"] = time.time()
@@ -108,6 +129,13 @@ class CallTranscriptLogger:
             self._last_user_text = text
             print(f"{_CYAN}Caller:{_RESET} {text}")
             self._write({"type": "user_transcript", "text": text})
+            self._transcript_lines.append(
+                {
+                    "role": "customer",
+                    "text": text,
+                    "timestampSeconds": round(time.time() - self._call_start, 1),
+                }
+            )
 
         @session.on("conversation_item_added")
         def _on_item_added(event: Any) -> None:
@@ -128,6 +156,13 @@ class CallTranscriptLogger:
             self._last_agent_text = text
             print(f"{_GREEN}Ava:{_RESET} {text}")
             self._write({"type": "agent_reply", "text": text})
+            self._transcript_lines.append(
+                {
+                    "role": "agent",
+                    "text": text,
+                    "timestampSeconds": round(time.time() - self._call_start, 1),
+                }
+            )
 
         @session.on("function_tools_executed")
         def _on_tools_executed(event: Any) -> None:
@@ -151,4 +186,28 @@ class CallTranscriptLogger:
                     }
                 )
 
+        @session.on("close")
+        def _on_close(_ev: Any) -> None:
+            # .on() explicitly rejects async callbacks -- fire the async
+            # webhook post as a background task instead of awaiting it here.
+            asyncio.create_task(self._post_call_end(session))
+
         logger.info("Call transcript logger attached for call_id=%s", self.call_id)
+
+    async def _post_call_end(self, session: Any) -> None:
+        state = getattr(session, "userdata", None)
+        if state is None or getattr(state, "order_finalized", False):
+            # Either no CallState to report against, or finalize_order
+            # already posted this call's CallLog+Order -- don't double-post.
+            return
+        try:
+            await api.post_call_end_no_order(
+                restaurant_id=state.restaurant_id,
+                phone_number=state.caller_phone,
+                duration_seconds=round(time.time() - self._call_start, 1),
+                transcript=self._transcript_lines,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to post call-end webhook for call_id=%s", self.call_id
+            )
