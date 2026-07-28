@@ -66,14 +66,15 @@
   .call-cta h2 { margin: 0 0 3px; font-size: 18px; }
   .call-cta p { margin: 0; color: var(--dim); font-size: 13.5px; }
 
-  .phone-field { margin-left: auto; display: flex; flex-direction: column; gap: 5px; }
+  .phone-field { display: flex; flex-direction: column; gap: 5px; }
+  .phone-field:first-of-type { margin-left: auto; }
   .phone-field label { font-size: 11.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
-  .phone-field input {
+  .phone-field input, .phone-field select {
     width: 190px; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px;
     padding: 9px 11px; color: var(--text); font-size: 13.5px; outline: none;
   }
-  .phone-field input:focus { border-color: var(--accent); }
-  .phone-field input:disabled { opacity: .55; }
+  .phone-field input:focus, .phone-field select:focus { border-color: var(--accent); }
+  .phone-field input:disabled, .phone-field select:disabled { opacity: .55; }
   .phone-field .hint { font-size: 11px; color: var(--dim); }
 
   .transcript { flex: 1; padding: 18px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
@@ -123,6 +124,10 @@
         <div class="call-cta">
           <h2 id="ctaTitle">Talk to Ava</h2>
           <p id="ctaText">Click the mic and allow your microphone to place a live order.</p>
+        </div>
+        <div class="phone-field">
+          <label for="restaurantSelect">Restaurant</label>
+          <select id="restaurantSelect"><option value="">Loading…</option></select>
         </div>
         <div class="phone-field">
           <label for="phoneInput">Caller phone number</label>
@@ -185,14 +190,48 @@ function toast(msg) {
 }
 
 // ---- Restaurant (multi-tenant) ---------------------------------------------
-// Optional ?restaurant_id=<mongo id> URL param to test against a specific
-// restaurant instead of the server's DEFAULT_RESTAURANT_ID -- e.g.
-// http://localhost:8000/?restaurant_id=<id>. No picker UI: this is a dev
-// tool standing in for a real SIP/Twilio call, where the restaurant is
-// determined by which number was dialed, not chosen in a browser.
+// Dropdown populated from GET /api/restaurants (every registered restaurant,
+// proxied by web_server.py so the browser never touches AGENT_SERVICE_SECRET
+// directly). An optional ?restaurant_id=<mongo id> URL param preselects one
+// on load -- e.g. http://localhost:8000/?restaurant_id=<id> -- otherwise the
+// first restaurant in the list is selected.
+function currentRestaurantId() {
+  return $("restaurantSelect").value || "";
+}
 function restaurantIdParam() {
-  const id = new URLSearchParams(location.search).get("restaurant_id");
+  const id = currentRestaurantId();
   return id ? `restaurant_id=${encodeURIComponent(id)}` : "";
+}
+
+async function loadRestaurants() {
+  const select = $("restaurantSelect");
+  try {
+    const res = await apiFetch("/api/restaurants");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const restaurants = await res.json();
+    select.innerHTML = "";
+    if (restaurants.length === 0) {
+      select.innerHTML = `<option value="">No restaurants registered yet</option>`;
+      return;
+    }
+    for (const r of restaurants) {
+      const opt = document.createElement("option");
+      opt.value = r.id; opt.textContent = r.name;
+      select.appendChild(opt);
+    }
+    const preselect = new URLSearchParams(location.search).get("restaurant_id");
+    if (preselect && restaurants.some((r) => r.id === preselect)) select.value = preselect;
+    updateRestaurantHeader();
+  } catch (e) {
+    console.error("restaurant list fetch failed:", e);
+    select.innerHTML = `<option value="">Could not load restaurants</option>`;
+  }
+}
+
+function updateRestaurantHeader() {
+  const select = $("restaurantSelect");
+  const name = select.selectedOptions[0]?.textContent;
+  if (name) $("restname").textContent = name;
 }
 
 // ---- Menu -----------------------------------------------------------------
@@ -256,6 +295,7 @@ function resolveCallerId() {
 async function startCall() {
   if (connecting || room) return;
   connecting = true; $("micBtn").disabled = true; $("phoneInput").disabled = true;
+  $("restaurantSelect").disabled = true;
   setStatus("connecting", "Connecting…");
   try {
     const callerId = encodeURIComponent(resolveCallerId());
@@ -309,6 +349,7 @@ async function startCall() {
     toast("Couldn't start the call: " + e.message);
     $("micBtn").disabled = false;
     $("phoneInput").disabled = false;
+    $("restaurantSelect").disabled = false;
     room = null;
   } finally { connecting = false; }
 }
@@ -318,17 +359,24 @@ async function endCall(remote) {
   room = null; localIdentity = null;
   $("micBtn").className = "mic-btn"; $("micBtn").innerHTML = "🎙️"; $("micBtn").title = "Start call";
   $("phoneInput").disabled = false;
+  $("restaurantSelect").disabled = false;
   $("ctaTitle").textContent = "Talk to Ava";
   $("ctaText").textContent = "Click the mic and allow your microphone to place a live order.";
   setStatus("", "Idle");
 }
 
 $("micBtn").addEventListener("click", () => (room ? endCall(false) : startCall()));
+$("restaurantSelect").addEventListener("change", () => {
+  updateRestaurantHeader();
+  loadMenu();
+});
 const savedPhone = localStorage.getItem("ava_test_phone");
 if (savedPhone) $("phoneInput").placeholder = "e.g. " + savedPhone + " (last used)";
-loadMenu();
 
-// Pull the restaurant name from the menu server if it ever exposes it; default stays.
+(async function init() {
+  await loadRestaurants();
+  await loadMenu();
+})();
 </script>
 </body>
 </html>

@@ -176,8 +176,9 @@ class _FakeBackend:
         top_item, order_count = order_counter.most_common(1)[0]
         return {"name": top_item, "order_count": order_count, "total_quantity": quantity_counter[top_item]}
 
-    async def post_order(self, restaurant_id: str, phone_number: str, items: list[dict], order_total: float) -> str:
+    async def post_order(self, restaurant_id: str, phone_number: str, items: list[dict], order_total: float) -> dict:
         order_id = str(self._next_id)
+        call_log_id = f"calllog-{self._next_id}"
         self._next_id += 1
         self.orders.append(
             {
@@ -189,7 +190,10 @@ class _FakeBackend:
                 "created_at": "2026-01-01T00:00:00Z",
             }
         )
-        return order_id
+        return {"order_id": order_id, "call_log_id": call_log_id}
+
+    async def update_call_log(self, restaurant_id, call_log_id, duration_seconds, transcript) -> None:
+        pass  # not exercised by these tests -- see call_visualizer.py
 
     async def post_call_end_no_order(self, restaurant_id, phone_number, duration_seconds, transcript) -> None:
         pass  # not exercised by these tests -- see call_visualizer.py
@@ -204,6 +208,7 @@ def _install_fake_backend() -> _FakeBackend:
     api.get_order_status = fake.get_order_status
     api.get_favorite_item = fake.get_favorite_item
     api.post_order = fake.post_order
+    api.update_call_log = fake.update_call_log
     api.post_call_end_no_order = fake.post_call_end_no_order
     return fake
 

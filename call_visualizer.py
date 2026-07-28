@@ -196,17 +196,30 @@ class CallTranscriptLogger:
 
     async def _post_call_end(self, session: Any) -> None:
         state = getattr(session, "userdata", None)
-        if state is None or getattr(state, "order_finalized", False):
-            # Either no CallState to report against, or finalize_order
-            # already posted this call's CallLog+Order -- don't double-post.
+        if state is None:
             return
+        duration_seconds = round(time.time() - self._call_start, 1)
         try:
-            await api.post_call_end_no_order(
-                restaurant_id=state.restaurant_id,
-                phone_number=state.caller_phone,
-                duration_seconds=round(time.time() - self._call_start, 1),
-                transcript=self._transcript_lines,
-            )
+            if getattr(state, "order_finalized", False) and state.call_log_id:
+                # finalize_order already posted the order (durable, with an
+                # empty transcript) mid-call -- backfill the real duration/
+                # transcript onto that same CallLog now that the call has
+                # actually ended, instead of leaving it permanently empty.
+                await api.update_call_log(
+                    restaurant_id=state.restaurant_id,
+                    call_log_id=state.call_log_id,
+                    duration_seconds=duration_seconds,
+                    transcript=self._transcript_lines,
+                )
+            else:
+                # No order was placed this call -- nothing to back-fill,
+                # create the CallLog fresh with the full transcript.
+                await api.post_call_end_no_order(
+                    restaurant_id=state.restaurant_id,
+                    phone_number=state.caller_phone,
+                    duration_seconds=duration_seconds,
+                    transcript=self._transcript_lines,
+                )
         except Exception:
             logger.exception(
                 "Failed to post call-end webhook for call_id=%s", self.call_id

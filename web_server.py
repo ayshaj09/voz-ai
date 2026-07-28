@@ -97,6 +97,14 @@ class ConnectResponse(BaseModel):
     identity: str
 
 
+@app.get("/api/restaurants")
+async def restaurants() -> JSONResponse:
+    """Every registered restaurant, for web/index.html's restaurant picker.
+    Proxies voz_api_client (which holds AGENT_SERVICE_SECRET server-side) so
+    the browser never sees that secret directly."""
+    return JSONResponse(await voz_api_client.list_restaurants())
+
+
 @app.get("/api/menu")
 async def menu(restaurant_id: str | None = None) -> JSONResponse:
     """This restaurant's live menu, grouped by category, for the browser to render."""

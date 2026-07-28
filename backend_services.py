@@ -151,8 +151,11 @@ class CallState:
     # trip per tool call.
     menu_items: Optional[list[dict]] = None
     # Set True once finalize_order successfully posts the order to Mongo --
-    # tells call_visualizer.CallTranscriptLogger's call-end hook NOT to also
-    # post a (would-be duplicate) CallLog for this call. See voz_api_client.py's
-    # module docstring on post_order/post_call_end_no_order for the full
-    # rationale.
+    # tells call_visualizer.CallTranscriptLogger's call-end hook to backfill
+    # duration/transcript onto call_log_id below instead of creating a
+    # fresh CallLog. See voz_api_client.py's module docstring on post_order/
+    # update_call_log/post_call_end_no_order for the full rationale.
     order_finalized: bool = False
+    # The CallLog Mongo id post_order() created (transcript-less) -- set by
+    # finalize_order, backfilled by call_visualizer.py's close hook.
+    call_log_id: Optional[str] = None

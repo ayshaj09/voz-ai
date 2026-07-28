@@ -104,7 +104,7 @@ MAX_ENDPOINTING_DELAY = float(os.environ.get("MAX_ENDPOINTING_DELAY", "1.2"))
 TTS_CLAUSE_MIN_CHARS = int(os.environ.get("TTS_CLAUSE_MIN_CHARS", "20"))
 
 
-def _build_base_instructions(existing_profile: dict | None) -> str:
+def _build_base_instructions(existing_profile: dict | None, restaurant_name: str) -> str:
     """
     Steps 3-4 of the order-taking flow (name + address collection) change
     depending on whether this phone number already has a saved profile --
@@ -148,7 +148,7 @@ def _build_base_instructions(existing_profile: dict | None) -> str:
    zip. If the caller only gives part of it, ask for the missing piece."""
 
     return f"""
-You are Ava, the AI phone-ordering assistant for {RESTAURANT_NAME}.
+You are Ava, the AI phone-ordering assistant for {restaurant_name}.
 
 ## Your job
 Take a food order end-to-end over the phone: build a cart, confirm the
@@ -354,6 +354,7 @@ class RestaurantOrderingAgent(Agent):
         existing_profile: dict | None,
         last_order: dict | None,
         menu_items: list[dict],
+        restaurant_name: str,
     ) -> None:
         menu_hint = f"""
 
@@ -406,7 +407,7 @@ tool instead.
 """
         super().__init__(
             instructions=(
-                _build_base_instructions(existing_profile) + menu_hint + recommendation_hint
+                _build_base_instructions(existing_profile, restaurant_name) + menu_hint + recommendation_hint
             ),
             tools=agent_tools.ALL_TOOLS,
         )
@@ -446,6 +447,11 @@ async def entrypoint(ctx: JobContext) -> None:
     existing_profile = await api.get_customer_profile(restaurant_id, caller_phone)
     last_order = await api.get_last_order(restaurant_id, caller_phone)
     menu_items = await api.get_menu(restaurant_id)
+    restaurant = await api.get_restaurant(restaurant_id)
+    # Falls back to the env default rather than failing the call outright if
+    # the lookup ever comes back empty (e.g. a stale/bad restaurant_id) --
+    # better to greet as *some* restaurant than crash mid-connect.
+    restaurant_name = restaurant["name"] if restaurant else RESTAURANT_NAME
 
     call_state = db.CallState(
         caller_phone=caller_phone,
@@ -485,7 +491,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     await session.start(
         room=ctx.room,
-        agent=RestaurantOrderingAgent(existing_profile, last_order, menu_items),
+        agent=RestaurantOrderingAgent(existing_profile, last_order, menu_items, restaurant_name),
         room_input_options=RoomInputOptions(
             noise_cancellation=noise_cancellation.BVC(),
         ),

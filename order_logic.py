@@ -244,6 +244,17 @@ def _looks_like_incomplete_address(address: str) -> bool:
     return not has_number or word_count < 4
 
 
+def _speakable_order_code(mongo_order_id: str) -> str:
+    """
+    Turn a 24-char hex Mongo ObjectId into a plain 6-digit number that's
+    actually sayable over the phone. Deterministic (hashes the id, doesn't
+    generate/store a separate code), so a caller reading back "order number
+    482 617" can still be traced to the real order if support ever needs to
+    look it up: same id in -> same code out, always.
+    """
+    return str(int(mongo_order_id[-8:], 16) % 1_000_000).zfill(6)
+
+
 async def save_customer_profile(state: CallState, name: str, delivery_address: str) -> dict:
     """
     Save/update the caller's name + delivery address (house/apartment
@@ -345,18 +356,26 @@ async def finalize_order(state: CallState, confirmed: bool = False) -> dict:
         sum(item["quantity"] * item["unit_price"] for item in items_payload), 2
     )
 
-    order_id = await api.post_order(
+    posted = await api.post_order(
         state.restaurant_id,
         state.caller_phone,
         items_payload,
         order_total,
     )
     state.order_finalized = True
+    # So call_visualizer.py's close hook can backfill duration/transcript
+    # onto this exact CallLog at true call end, instead of it staying
+    # permanently empty -- see voz_api_client.py's module docstring.
+    state.call_log_id = posted["call_log_id"]
     state.cart.clear()
 
     return {
         "placed": True,
-        "order_id": order_id,
+        # A 24-char Mongo ObjectId is unspeakable ("six a six eight eight d a
+        # one d zero..."). Derive a short, spoken-friendly number instead --
+        # deterministic (not stored separately), so the real id can still be
+        # found from it if support ever needs to reconcile the two.
+        "order_id": _speakable_order_code(posted["order_id"]),
         "order_total": order_total,
         "eta_minutes": 35,
     }
@@ -373,7 +392,10 @@ async def check_order_status(state: CallState) -> dict:
         return {"found": False}
     return {
         "found": True,
-        "order_id": order["order_id"],
+        # Same speakable transform as finalize_order -- a caller asking
+        # "what's my order status" would otherwise get the raw, unspeakable
+        # Mongo id read back to them here too.
+        "order_id": _speakable_order_code(order["order_id"]),
         "status": order["status"],
         "items": order["items"],
         "order_total": order["order_total"],
