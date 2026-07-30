@@ -49,6 +49,7 @@ import menu_logic
 import voz_api_client as api
 from call_metrics import LatencyMetricsRecorder
 from call_visualizer import CallTranscriptLogger
+from live_ui_events import LiveUiEventBroadcaster
 from stt_whisper import FasterWhisperSTT
 from tts_kokoro import KokoroTTS
 from tts_tokenizer import ClauseTokenizer
@@ -488,6 +489,7 @@ async def entrypoint(ctx: JobContext) -> None:
     call_id = f"{ctx.room.name}_{int(time.time())}"
     CallTranscriptLogger(call_id=call_id).attach(session)
     LatencyMetricsRecorder(call_id=call_id).attach(session)
+    LiveUiEventBroadcaster(room=ctx.room).attach(session)
 
     await session.start(
         room=ctx.room,

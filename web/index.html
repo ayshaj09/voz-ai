@@ -7,109 +7,177 @@
 <script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
 <style>
   :root {
-    --bg: #0e1116; --panel: #171b22; --panel2: #1e232c; --line: #2a2f3a;
-    --text: #e6e9ef; --dim: #98a0ae; --accent: #ff6a3d; --accent2: #ffb03d;
-    --you: #3d7dff; --ava: #ff6a3d; --ok: #35c46b; --bad: #ef4d4d;
-    --radius: 14px;
+    --bg: #f8fafc; --panel: rgba(255,255,255,.65); --panel-solid: #ffffff; --panel2: #f1f5f9;
+    --line: rgba(255,255,255,.6); --line-solid: #e2e8f0;
+    --text: #0f172a; --dim: #64748b; --accent: #fb923c; --accent2: #ffb86b;
+    --green: #4ade80; --green-deep: #16a34a; --magenta: #e879f9; --magenta-deep: #c026d3;
+    --you: #38bdf8; --ok: #16a34a; --bad: #e11d48; --info: #38bdf8;
+    --radius: 24px; --blur: 20px;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body {
-    background: radial-gradient(1200px 600px at 80% -10%, #1c2230 0%, var(--bg) 55%);
-    color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background:
+      radial-gradient(900px 560px at 8% -6%, rgba(74,222,128,.35), transparent 60%),
+      radial-gradient(760px 520px at 92% 4%, rgba(232,121,249,.30), transparent 58%),
+      radial-gradient(640px 480px at 50% 110%, rgba(251,146,60,.22), transparent 60%),
+      var(--bg);
+    color: var(--text); font: 15px/1.5 "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     display: flex; flex-direction: column; min-height: 100%;
   }
   header {
     display: flex; align-items: center; gap: 14px; padding: 16px 24px;
-    border-bottom: 1px solid var(--line); background: rgba(20,24,31,.7); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line-solid); background: rgba(255,255,255,.7); backdrop-filter: blur(var(--blur));
     position: sticky; top: 0; z-index: 5;
   }
   .logo {
-    width: 40px; height: 40px; border-radius: 11px; flex: none;
-    background: linear-gradient(135deg, var(--accent), var(--accent2));
-    display: grid; place-items: center; font-size: 20px; box-shadow: 0 4px 18px rgba(255,106,61,.35);
+    width: 40px; height: 40px; border-radius: 14px; flex: none;
+    background: linear-gradient(135deg, var(--magenta), var(--accent));
+    display: grid; place-items: center; font-size: 20px; box-shadow: 0 6px 20px rgba(232,121,249,.35);
   }
-  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 700; color: var(--text); }
   header .sub { color: var(--dim); font-size: 12.5px; margin-top: 1px; }
   .status {
     margin-left: auto; display: flex; align-items: center; gap: 8px;
-    font-size: 13px; color: var(--dim); padding: 6px 12px; border: 1px solid var(--line);
-    border-radius: 999px; background: var(--panel);
+    font-size: 13px; color: var(--dim); padding: 6px 12px; border: 1px solid var(--line-solid);
+    border-radius: 999px; background: #fff;
   }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); transition: .3s; }
-  .dot.connecting { background: var(--accent2); animation: pulse 1s infinite; }
-  .dot.live { background: var(--ok); box-shadow: 0 0 0 0 rgba(53,196,107,.6); animation: ring 1.6s infinite; }
+  .dot.connecting { background: var(--accent); animation: pulse 1s infinite; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 0 rgba(22,163,74,.6); animation: ring 1.6s infinite; }
   .dot.error { background: var(--bad); }
   @keyframes pulse { 50% { opacity: .35; } }
-  @keyframes ring { 0% { box-shadow: 0 0 0 0 rgba(53,196,107,.5);} 70%{box-shadow:0 0 0 8px rgba(53,196,107,0);} }
+  @keyframes ring { 0% { box-shadow: 0 0 0 0 rgba(22,163,74,.5);} 70%{box-shadow:0 0 0 8px rgba(22,163,74,0);} }
 
-  main { flex: 1; display: grid; grid-template-columns: 1fr 340px; gap: 20px; padding: 20px 24px; max-width: 1180px; width: 100%; margin: 0 auto; }
-  @media (max-width: 880px) { main { grid-template-columns: 1fr; } .menu-panel { order: -1; } }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 360px; gap: 20px; padding: 20px 24px 110px; max-width: 1240px; width: 100%; margin: 0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } .side-stack { order: -1; } }
 
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
-  .call { display: flex; flex-direction: column; min-height: 460px; }
-  .call-top { display: flex; align-items: center; gap: 18px; padding: 22px; border-bottom: 1px solid var(--line); }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    backdrop-filter: blur(var(--blur)); -webkit-backdrop-filter: blur(var(--blur));
+    box-shadow: 0 10px 40px rgba(15,23,42,.06);
+  }
+  .ai-mind { display: flex; flex-direction: column; min-height: 520px; overflow: hidden; position: relative; }
+  .ai-mind::before {
+    content: ""; position: absolute; inset: 0; z-index: -1; border-radius: var(--radius);
+    background: radial-gradient(520px 320px at 15% 0%, rgba(232,121,249,.30), transparent 65%);
+  }
+  .call-top { display: flex; align-items: center; gap: 18px; padding: 24px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 
   .mic-btn {
     --size: 84px; width: var(--size); height: var(--size); border-radius: 50%; border: none; cursor: pointer;
-    background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; font-size: 30px;
-    display: grid; place-items: center; flex: none; box-shadow: 0 8px 30px rgba(255,106,61,.4); transition: .2s;
+    background: linear-gradient(135deg, var(--magenta), var(--magenta-deep)); color: #fff; font-size: 30px;
+    display: grid; place-items: center; flex: none; box-shadow: 0 10px 30px rgba(192,38,211,.4); transition: .2s;
     position: relative;
+  }
+  .mic-btn::after {
+    content: ""; position: absolute; inset: -10px; border-radius: 50%;
+    background: radial-gradient(circle, rgba(232,121,249,.35), transparent 70%); z-index: -1;
   }
   .mic-btn:hover { transform: translateY(-2px); }
   .mic-btn:disabled { opacity: .5; cursor: default; transform: none; }
-  .mic-btn.live { background: linear-gradient(135deg, #ef4d4d, #ff7a7a); box-shadow: 0 8px 30px rgba(239,77,77,.4); }
-  .mic-btn.live::after {
-    content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 2px solid rgba(239,77,77,.5);
+  .mic-btn.live { background: linear-gradient(135deg, #e11d48, #fb7185); box-shadow: 0 10px 30px rgba(225,29,72,.4); }
+  .mic-btn.live::before {
+    content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 2px solid rgba(225,29,72,.5);
     animation: ring 1.6s infinite;
   }
-  .call-cta h2 { margin: 0 0 3px; font-size: 18px; }
+  .call-cta h2 { margin: 0 0 3px; font-size: 19px; color: var(--text); }
   .call-cta p { margin: 0; color: var(--dim); font-size: 13.5px; }
 
   .phone-field { display: flex; flex-direction: column; gap: 5px; }
   .phone-field:first-of-type { margin-left: auto; }
   .phone-field label { font-size: 11.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
   .phone-field input, .phone-field select {
-    width: 190px; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px;
+    width: 190px; background: #fff; border: 1px solid var(--line-solid); border-radius: 12px;
     padding: 9px 11px; color: var(--text); font-size: 13.5px; outline: none;
   }
-  .phone-field input:focus, .phone-field select:focus { border-color: var(--accent); }
+  .phone-field input:focus, .phone-field select:focus { border-color: var(--magenta); }
   .phone-field input:disabled, .phone-field select:disabled { opacity: .55; }
   .phone-field .hint { font-size: 11px; color: var(--dim); }
 
-  .transcript { flex: 1; padding: 18px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .ai-mind-readout { padding: 18px 24px; border-bottom: 1px solid var(--line); }
+  .ai-mind-readout .tag {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .06em; color: var(--magenta-deep);
+    background: rgba(232,121,249,.12); border: 1px solid rgba(232,121,249,.25);
+    border-radius: 999px; padding: 3px 10px; margin-bottom: 8px;
+  }
+  #aiMindText { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 600; color: var(--text); min-height: 1.4em; }
+
+  .transcript { flex: 1; padding: 16px 24px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; min-height: 120px; }
   .empty { margin: auto; text-align: center; color: var(--dim); }
   .empty .big { font-size: 40px; margin-bottom: 8px; }
-  .msg { max-width: 82%; padding: 10px 14px; border-radius: 14px; font-size: 14.5px; animation: fade .25s ease; }
+  .msg { max-width: 82%; padding: 10px 14px; border-radius: 16px; font-size: 14.5px; animation: fade .25s ease; }
   @keyframes fade { from { opacity: 0; transform: translateY(6px);} }
   .msg .who { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin-bottom: 3px; font-weight: 600; }
-  .msg.you { align-self: flex-end; background: var(--you); color: #fff; border-bottom-right-radius: 4px; }
-  .msg.ava { align-self: flex-start; background: var(--panel2); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .msg.you { align-self: flex-end; background: linear-gradient(135deg, var(--you), #0284c7); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.ava { align-self: flex-start; background: #fff; border: 1px solid var(--line-solid); color: var(--text); border-bottom-left-radius: 4px; }
   .msg.interim { opacity: .6; }
 
-  .menu-panel { display: flex; flex-direction: column; }
-  .menu-head { padding: 16px 18px; border-bottom: 1px solid var(--line); font-weight: 620; display: flex; align-items: center; gap: 8px; }
-  .menu-body { padding: 8px 6px; overflow-y: auto; max-height: 620px; }
-  .cat { padding: 10px 12px 4px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent2); font-weight: 700; }
-  .item { display: flex; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 9px; }
-  .item:hover { background: var(--panel2); }
-  .item .n { font-weight: 550; }
-  .item .d { color: var(--dim); font-size: 12px; margin-top: 1px; }
-  .item .p { color: var(--ok); font-weight: 650; white-space: nowrap; }
-
   .pipeline { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 24px; border-top: 1px solid var(--line);
-    color: var(--dim); font-size: 12px; align-items: center; justify-content: center; background: rgba(20,24,31,.5); }
-  .stage { display: flex; align-items: center; gap: 7px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); }
+    color: var(--dim); font-size: 12px; align-items: center; justify-content: center; background: rgba(255,255,255,.5); }
+  .stage { display: flex; align-items: center; gap: 7px; padding: 5px 11px; border: 1px solid var(--line-solid); border-radius: 999px; background: #fff; }
   .stage b { color: var(--text); font-weight: 600; }
-  .stage .g { color: var(--ok); } .stage .c { color: var(--you); } .stage .o { color: var(--accent); }
+  .stage .g { color: var(--green-deep); } .stage .c { color: var(--you); } .stage .o { color: var(--accent); }
   .arrow { opacity: .4; }
-  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bad); color: #fff;
-    padding: 10px 18px; border-radius: 10px; font-size: 13.5px; box-shadow: 0 8px 30px rgba(0,0,0,.4); display: none; max-width: 90%; }
+
+  .side-stack { display: flex; flex-direction: column; gap: 16px; }
+
+  .menu-head { padding: 16px 18px; border-bottom: 1px solid var(--line); font-weight: 700; display: flex; align-items: center; gap: 8px; color: var(--text); }
+
+  .ticket-body { padding: 6px 8px; max-height: 260px; overflow-y: auto; }
+  .ticket-empty { padding: 22px 12px; text-align: center; color: var(--dim); font-size: 13px; }
+  .ticket-item { display: flex; justify-content: space-between; gap: 10px; padding: 9px 10px; border-radius: 12px; animation: fade .25s ease; }
+  .ticket-item:hover { background: rgba(148,163,184,.12); }
+  .ticket-item .n { font-weight: 600; color: var(--text); }
+  .ticket-item .notes { color: var(--dim); font-size: 11.5px; margin-top: 1px; }
+  .ticket-item .p { color: var(--green-deep); font-weight: 700; white-space: nowrap; }
+  .ticket-total { display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); font-weight: 700; }
+  .ticket-total .amount { color: var(--green-deep); font-size: 16px; }
+  .ticket-placed { margin: 10px 12px; padding: 12px 14px; border-radius: 14px; background: rgba(74,222,128,.15); border: 1px solid rgba(22,163,74,.3); color: #14532d; font-size: 13px; font-weight: 600; }
+
+  .latency-rows { padding: 8px 18px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .latency-row .top { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--dim); margin-bottom: 5px; }
+  .latency-row .top b { color: var(--text); font-weight: 600; }
+  .latency-row .value { font-variant-numeric: tabular-nums; }
+  .latency-track { height: 7px; border-radius: 999px; background: var(--panel2); overflow: hidden; }
+  .latency-fill { height: 100%; border-radius: 999px; width: 0%; transition: width .3s ease; }
+  .latency-row[data-stage="stt"] .latency-fill { background: linear-gradient(90deg, var(--you), #0284c7); }
+  .latency-row[data-stage="llm"] .latency-fill { background: linear-gradient(90deg, var(--accent), #ea580c); }
+  .latency-row[data-stage="tts"] .latency-fill { background: linear-gradient(90deg, var(--green), var(--green-deep)); }
+
+  .menu-body { padding: 8px 6px; overflow-y: auto; max-height: 320px; }
+  .cat { padding: 10px 12px 4px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent); font-weight: 700; }
+  .item { display: flex; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 12px; }
+  .item:hover { background: rgba(148,163,184,.12); }
+  .item .n { font-weight: 550; color: var(--text); }
+  .item .d { color: var(--dim); font-size: 12px; margin-top: 1px; }
+  .item .p { color: var(--green-deep); font-weight: 650; white-space: nowrap; }
+
+  .dock {
+    position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 10;
+    display: flex; align-items: center; gap: 8px; padding: 10px; border-radius: 999px;
+    background: rgba(255,255,255,.75); border: 1px solid var(--line); backdrop-filter: blur(var(--blur));
+    box-shadow: 0 12px 40px rgba(15,23,42,.12);
+  }
+  .dock button {
+    display: flex; align-items: center; gap: 7px; border: none; cursor: pointer; font-size: 13px; font-weight: 600;
+    padding: 10px 16px; border-radius: 999px; background: #fff; color: var(--text); border: 1px solid var(--line-solid);
+    transition: .15s;
+  }
+  .dock button:hover { background: var(--panel2); }
+  .dock button.active { background: linear-gradient(135deg, var(--magenta), var(--magenta-deep)); color: #fff; border-color: transparent; }
+  .dock button:disabled { opacity: .45; cursor: default; }
+  .dock button.end { background: linear-gradient(135deg, #fb7185, #e11d48); color: #fff; border-color: transparent; }
+  .dock button.end:disabled { background: #fff; color: var(--dim); }
+
+  .toast { position: fixed; bottom: 92px; left: 50%; transform: translateX(-50%); background: var(--bad); color: #fff;
+    padding: 10px 18px; border-radius: 999px; font-size: 13.5px; box-shadow: 0 8px 30px rgba(225,29,72,.4); display: none; max-width: 90%; }
 </style>
 </head>
 <body>
   <header>
-    <div class="logo">🍕</div>
+    <div class="logo">🎙️</div>
     <div>
       <h1 id="restname">Pat's Pizzeria</h1>
       <div class="sub">AI phone-ordering assistant · <span id="model">OpenAI + Whisper (GPU) + Kokoro</span></div>
@@ -118,7 +186,7 @@
   </header>
 
   <main>
-    <section class="card call">
+    <section class="card ai-mind">
       <div class="call-top">
         <button class="mic-btn" id="micBtn" title="Start call">🎙️</button>
         <div class="call-cta">
@@ -135,6 +203,12 @@
           <span class="hint">Leave blank for a random test caller</span>
         </div>
       </div>
+
+      <div class="ai-mind-readout">
+        <span class="tag">✨ Ava is saying</span>
+        <p id="aiMindText">Start a call to see Ava's live response here.</p>
+      </div>
+
       <div class="transcript" id="transcript">
         <div class="empty" id="empty">
           <div class="big">💬</div>
@@ -150,11 +224,47 @@
       </div>
     </section>
 
-    <aside class="card menu-panel">
-      <div class="menu-head">📋 Live Menu</div>
-      <div class="menu-body" id="menu"><div class="cat">Loading…</div></div>
+    <aside class="side-stack">
+      <div class="card">
+        <div class="menu-head">🧾 Live Order Ticket</div>
+        <div class="ticket-body" id="ticket">
+          <div class="ticket-empty">No items yet — they'll appear here as the caller orders.</div>
+        </div>
+        <div class="ticket-total" id="ticketTotal" style="display:none;">
+          <span>Subtotal</span><span class="amount" id="ticketAmount">$0.00</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="menu-head">⚡ Live Latency</div>
+        <div class="latency-rows" id="latencyRows">
+          <div class="latency-row" data-stage="stt">
+            <div class="top"><b>Whisper STT</b><span class="value" id="latSttValue">—</span></div>
+            <div class="latency-track"><div class="latency-fill" id="latSttFill"></div></div>
+          </div>
+          <div class="latency-row" data-stage="llm">
+            <div class="top"><b>OpenAI LLM (first token)</b><span class="value" id="latLlmValue">—</span></div>
+            <div class="latency-track"><div class="latency-fill" id="latLlmFill"></div></div>
+          </div>
+          <div class="latency-row" data-stage="tts">
+            <div class="top"><b>Kokoro TTS (first byte)</b><span class="value" id="latTtsValue">—</span></div>
+            <div class="latency-track"><div class="latency-fill" id="latTtsFill"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card menu-panel">
+        <div class="menu-head">📋 Live Menu</div>
+        <div class="menu-body" id="menu"><div class="cat">Loading…</div></div>
+      </div>
     </aside>
   </main>
+
+  <div class="dock">
+    <button id="dockMuteBtn" title="Mute your microphone" disabled>🎙️ Mute</button>
+    <button id="dockNoiseBtn" title="Play kitchen ambience through your speakers, to test the call in a noisy room">🍳 Kitchen noise</button>
+    <button id="dockEndBtn" class="end" title="End the call" disabled>⏹ End Call</button>
+  </div>
 
   <audio id="avaAudio" autoplay></audio>
   <div class="toast" id="toast"></div>
@@ -162,7 +272,7 @@
 <script>
 const LK = window.LivekitClient;
 const $ = (id) => document.getElementById(id);
-let room = null, localIdentity = null, connecting = false;
+let room = null, localIdentity = null, connecting = false, muted = false;
 const bubbles = new Map();
 
 // Where the API lives. When the page is served BY web_server.py this is the
@@ -275,6 +385,112 @@ function upsertBubble(id, role, text, final) {
   b.t.textContent = text;
   if (final) b.el.classList.remove("interim");
   $("transcript").scrollTop = $("transcript").scrollHeight;
+  // Mirror Ava's live/streaming text into the big "AI Mind" readout too --
+  // same text this function already renders into the transcript bubble.
+  if (role === "ava") $("aiMindText").textContent = text;
+}
+
+// ---- Live order ticket + latency (real data pushed by live_ui_events.py
+// over the LiveKit data channel on topic "ui.events") -----------------------
+function renderTicket(cart) {
+  const body = $("ticket");
+  if (!cart || cart.length === 0) {
+    body.innerHTML = `<div class="ticket-empty">No items yet — they'll appear here as the caller orders.</div>`;
+    $("ticketTotal").style.display = "none";
+    return;
+  }
+  body.innerHTML = "";
+  let subtotal = 0;
+  for (const item of cart) {
+    subtotal += (item.quantity || 1) * (item.unitPrice || 0);
+    const row = document.createElement("div"); row.className = "ticket-item";
+    const left = document.createElement("div");
+    left.innerHTML = `<div class="n">${item.quantity}× ${esc(item.name)}</div>`
+      + (item.notes ? `<div class="notes">${esc(item.notes)}</div>` : "");
+    const p = document.createElement("div"); p.className = "p";
+    p.textContent = "$" + ((item.quantity || 1) * (item.unitPrice || 0)).toFixed(2);
+    row.append(left, p); body.appendChild(row);
+  }
+  $("ticketAmount").textContent = "$" + subtotal.toFixed(2);
+  $("ticketTotal").style.display = "flex";
+}
+
+function renderOrderPlaced(msg) {
+  const body = $("ticket");
+  body.innerHTML = `<div class="ticket-placed">✅ Order #${esc(msg.orderId)} placed — $${Number(msg.orderTotal).toFixed(2)} · ETA ${esc(msg.etaMinutes)} min</div>`;
+  $("ticketTotal").style.display = "none";
+}
+
+const LATENCY_MAX_SECONDS = { stt: 2, llm: 2, tts: 1.5 };
+function renderLatency(stage, seconds) {
+  const valueEl = $("lat" + stage[0].toUpperCase() + stage.slice(1) + "Value");
+  const fillEl = $("lat" + stage[0].toUpperCase() + stage.slice(1) + "Fill");
+  if (!valueEl || !fillEl) return;
+  valueEl.textContent = seconds.toFixed(2) + "s";
+  const pct = Math.min(100, (seconds / (LATENCY_MAX_SECONDS[stage] || 2)) * 100);
+  fillEl.style.width = pct + "%";
+}
+
+function resetLiveWidgets() {
+  bubbles.clear();
+  $("transcript").innerHTML = `<div class="empty" id="empty"><div class="big">💬</div><div>Your live conversation with Ava will appear here.</div></div>`;
+  $("aiMindText").textContent = "Start a call to see Ava's live response here.";
+  renderTicket([]);
+  for (const stage of ["stt", "llm", "tts"]) renderLatency(stage, 0);
+  $("latSttValue").textContent = "—"; $("latLlmValue").textContent = "—"; $("latTtsValue").textContent = "—";
+}
+
+function handleUiEvent(msg) {
+  if (msg.type === "cart_update") renderTicket(msg.cart);
+  else if (msg.type === "order_placed") renderOrderPlaced(msg);
+  else if (msg.type === "latency") renderLatency(msg.stage, msg.seconds);
+}
+
+// ---- Mic mute (real: toggles the actual published mic track) --------------
+function updateMuteButton() {
+  const btn = $("dockMuteBtn");
+  btn.classList.toggle("active", muted);
+  btn.textContent = muted ? "🔇 Unmute" : "🎙️ Mute";
+}
+function toggleMute() {
+  if (!room) return;
+  muted = !muted;
+  room.localParticipant.setMicrophoneEnabled(!muted);
+  updateMuteButton();
+}
+
+// ---- Kitchen ambience toggle -----------------------------------------------
+// Plays procedurally-generated background noise through your speakers (Web
+// Audio API, no audio file needed) so you can stress-test the call in a
+// noisy room. This does NOT get mixed into the outgoing call audio -- it's
+// ambient sound for you, the tester, not a simulated noisy caller.
+let noiseCtx = null, noiseSource = null;
+function toggleNoise() {
+  const btn = $("dockNoiseBtn");
+  if (noiseSource) {
+    noiseSource.stop();
+    noiseCtx.close();
+    noiseSource = null; noiseCtx = null;
+    btn.classList.remove("active");
+    return;
+  }
+  noiseCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const bufferSize = 2 * noiseCtx.sampleRate;
+  const buffer = noiseCtx.createBuffer(1, bufferSize, noiseCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  let lastOut = 0;
+  for (let i = 0; i < bufferSize; i++) {
+    const white = Math.random() * 2 - 1;
+    data[i] = (lastOut + 0.02 * white) / 1.02;
+    lastOut = data[i];
+    data[i] *= 3.5;
+  }
+  noiseSource = noiseCtx.createBufferSource();
+  noiseSource.buffer = buffer; noiseSource.loop = true;
+  const gain = noiseCtx.createGain(); gain.gain.value = 0.05;
+  noiseSource.connect(gain).connect(noiseCtx.destination);
+  noiseSource.start();
+  btn.classList.add("active");
 }
 
 // ---- Connect / call -------------------------------------------------------
@@ -296,6 +512,7 @@ async function startCall() {
   if (connecting || room) return;
   connecting = true; $("micBtn").disabled = true; $("phoneInput").disabled = true;
   $("restaurantSelect").disabled = true;
+  resetLiveWidgets();
   setStatus("connecting", "Connecting…");
   try {
     const callerId = encodeURIComponent(resolveCallerId());
@@ -320,6 +537,14 @@ async function startCall() {
     });
     room.on(LK.RoomEvent.Disconnected, () => endCall(true));
 
+    // Live order ticket + latency gauge (see live_ui_events.py).
+    room.on(LK.RoomEvent.DataReceived, (payload, participant, kind, topic) => {
+      if (topic !== "ui.events") return;
+      try {
+        handleUiEvent(JSON.parse(new TextDecoder().decode(payload)));
+      } catch (e) { console.error("bad ui.events payload:", e); }
+    });
+
     // Live transcriptions (current text-stream API).
     try {
       room.registerTextStreamHandler("lk.transcription", async (reader, info) => {
@@ -339,9 +564,11 @@ async function startCall() {
 
     await room.connect(url, token);
     await room.localParticipant.setMicrophoneEnabled(true);
+    muted = false; updateMuteButton();
 
     $("micBtn").className = "mic-btn live"; $("micBtn").innerHTML = "⏹"; $("micBtn").title = "End call";
     $("micBtn").disabled = false;
+    $("dockMuteBtn").disabled = false; $("dockEndBtn").disabled = false;
     setStatus("live", "Live");
   } catch (e) {
     console.error(e);
@@ -362,10 +589,15 @@ async function endCall(remote) {
   $("restaurantSelect").disabled = false;
   $("ctaTitle").textContent = "Talk to Ava";
   $("ctaText").textContent = "Click the mic and allow your microphone to place a live order.";
+  $("dockMuteBtn").disabled = true; $("dockEndBtn").disabled = true;
+  muted = false; updateMuteButton();
   setStatus("", "Idle");
 }
 
 $("micBtn").addEventListener("click", () => (room ? endCall(false) : startCall()));
+$("dockEndBtn").addEventListener("click", () => room && endCall(false));
+$("dockMuteBtn").addEventListener("click", toggleMute);
+$("dockNoiseBtn").addEventListener("click", toggleNoise);
 $("restaurantSelect").addEventListener("change", () => {
   updateRestaurantHeader();
   loadMenu();
